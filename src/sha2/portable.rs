@@ -1,7 +1,8 @@
-//! Portable 100% safe, auto-vectorizable 4-way SoA SHA-256 backend.
+//! Portable 100% safe, auto-vectorizable 16-way / 4-way SoA SHA-256 backend.
 //!
-//! Provides scalar block/slice helpers for all platforms, plus a full 4-way SoA
-//! `[u32; 4]` `Sha256Midstate` implementation used on non-`aarch64`/non-`x86_64`
+//! Provides scalar block/slice helpers for all platforms, plus a const-generic
+//! `[u32; W]` (`W = 16` for hot signing/verification paths, `W = 4` for 4-leaf
+//! callers) `Sha256Midstate` implementation used on non-`aarch64`/non-`x86_64`
 //! targets or whenever the crate is built with `--no-default-features`
 //! (disabling the default `simd` feature).
 
@@ -107,38 +108,38 @@ pub fn sha256_slices_portable(slices: &[&[u8]]) -> [u8; 32] {
 mod impl_portable {
     use super::super::{Node, SHA256_IV, SHA256_K, Sha256Midstate, bytes_to_node, node_to_bytes};
 
-    type V4 = [u32; 4];
-
     #[inline(always)]
-    fn shl16_or_shr16(hi: V4, lo: V4) -> V4 {
-        [
-            (hi[0] << 16) | (lo[0] >> 16),
-            (hi[1] << 16) | (lo[1] >> 16),
-            (hi[2] << 16) | (lo[2] >> 16),
-            (hi[3] << 16) | (lo[3] >> 16),
-        ]
+    fn shl16_or_shr16<const W: usize>(hi: [u32; W], lo: [u32; W]) -> [u32; W] {
+        let mut out = [0u32; W];
+        for l in 0..W {
+            out[l] = (hi[l] << 16) | (lo[l] >> 16);
+        }
+        out
     }
 
     #[inline(always)]
-    fn shl16_or_k(hi: V4, k: u32) -> V4 {
-        [(hi[0] << 16) | k, (hi[1] << 16) | k, (hi[2] << 16) | k, (hi[3] << 16) | k]
+    fn shl16_or_k<const W: usize>(hi: [u32; W], k: u32) -> [u32; W] {
+        let mut out = [0u32; W];
+        for l in 0..W {
+            out[l] = (hi[l] << 16) | k;
+        }
+        out
     }
 
     #[inline(always)]
-    fn or4(a: V4, b: V4) -> V4 {
-        [a[0] | b[0], a[1] | b[1], a[2] | b[2], a[3] | b[3]]
+    fn or_shr16<const W: usize>(a: [u32; W], b: [u32; W]) -> [u32; W] {
+        let mut out = [0u32; W];
+        for l in 0..W {
+            out[l] = a[l] | (b[l] >> 16);
+        }
+        out
     }
 
-    #[inline(always)]
-    fn shr16(a: V4) -> V4 {
-        [a[0] >> 16, a[1] >> 16, a[2] >> 16, a[3] >> 16]
-    }
-
-    macro_rules! sha256_round_4way {
-        ($a:expr, $b:expr, $c:expr, $d:expr, $e:expr, $f:expr, $g:expr, $h:expr, $wr:expr, $kr:expr) => {{
+    macro_rules! sha256_round_nway {
+        ($w_lanes:expr, $a:expr, $b:expr, $c:expr, $d:expr, $e:expr, $f:expr, $g:expr, $h:expr, $wr:expr, $kr:expr) => {{
             let wr = $wr;
             let kr = $kr;
-            for l in 0..4 {
+            for l in 0..$w_lanes {
                 let s1 = $e[l].rotate_right(6) ^ $e[l].rotate_right(11) ^ $e[l].rotate_right(25);
                 let ch = ($e[l] & $f[l]) ^ ((!$e[l]) & $g[l]);
                 let t1 = $h[l]
@@ -156,14 +157,14 @@ mod impl_portable {
     }
 
     #[inline(always)]
-    fn sha256_sched_4way(w: &mut [V4; 16], i: usize) -> V4 {
+    fn sha256_sched_nway<const W: usize>(w: &mut [[u32; W]; 16], i: usize) -> [u32; W] {
         let i0 = i & 15;
         let w16 = w[i0];
         let w15 = w[(i + 1) & 15];
         let w7 = w[(i + 9) & 15];
         let w2 = w[(i + 14) & 15];
-        let mut out = [0u32; 4];
-        for l in 0..4 {
+        let mut out = [0u32; W];
+        for l in 0..W {
             let x15 = w15[l];
             let s0 = x15.rotate_right(7) ^ x15.rotate_right(18) ^ (x15 >> 3);
             let x2 = w2[l];
@@ -174,10 +175,11 @@ mod impl_portable {
         out
     }
 
-    /// 4-way SoA SHA-256 block compression with rolling 16-word schedule and 8-round
-    /// register rotation so LLVM emits 128-bit/256-bit SIMD with minimal stack traffic.
+    /// Const-generic `W`-way SoA SHA-256 block compression with rolling 16-word schedule
+    /// and 8-round register rotation. `W = 16` saturates 4x128-bit NEON pipes on Apple
+    /// Silicon and maps 1:1 to 512-bit AVX-512 on x86_64.
     #[inline]
-    fn compress_block_4way(state: &mut [V4; 8], w_in: &[V4; 16]) {
+    fn compress_block_nway<const W: usize>(state: &mut [[u32; W]; 8], w_in: &[[u32; W]; 16]) {
         let mut w = *w_in;
         let mut a = state[0];
         let mut b = state[1];
@@ -189,36 +191,36 @@ mod impl_portable {
         let mut h = state[7];
 
         for base in [0usize, 8] {
-            sha256_round_4way!(a, b, c, d, e, f, g, h, w[base], SHA256_K[base]);
-            sha256_round_4way!(h, a, b, c, d, e, f, g, w[base + 1], SHA256_K[base + 1]);
-            sha256_round_4way!(g, h, a, b, c, d, e, f, w[base + 2], SHA256_K[base + 2]);
-            sha256_round_4way!(f, g, h, a, b, c, d, e, w[base + 3], SHA256_K[base + 3]);
-            sha256_round_4way!(e, f, g, h, a, b, c, d, w[base + 4], SHA256_K[base + 4]);
-            sha256_round_4way!(d, e, f, g, h, a, b, c, w[base + 5], SHA256_K[base + 5]);
-            sha256_round_4way!(c, d, e, f, g, h, a, b, w[base + 6], SHA256_K[base + 6]);
-            sha256_round_4way!(b, c, d, e, f, g, h, a, w[base + 7], SHA256_K[base + 7]);
+            sha256_round_nway!(W, a, b, c, d, e, f, g, h, w[base], SHA256_K[base]);
+            sha256_round_nway!(W, h, a, b, c, d, e, f, g, w[base + 1], SHA256_K[base + 1]);
+            sha256_round_nway!(W, g, h, a, b, c, d, e, f, w[base + 2], SHA256_K[base + 2]);
+            sha256_round_nway!(W, f, g, h, a, b, c, d, e, w[base + 3], SHA256_K[base + 3]);
+            sha256_round_nway!(W, e, f, g, h, a, b, c, d, w[base + 4], SHA256_K[base + 4]);
+            sha256_round_nway!(W, d, e, f, g, h, a, b, c, w[base + 5], SHA256_K[base + 5]);
+            sha256_round_nway!(W, c, d, e, f, g, h, a, b, w[base + 6], SHA256_K[base + 6]);
+            sha256_round_nway!(W, b, c, d, e, f, g, h, a, w[base + 7], SHA256_K[base + 7]);
         }
 
         for base in [16usize, 24, 32, 40, 48, 56] {
-            let w0 = sha256_sched_4way(&mut w, base);
-            sha256_round_4way!(a, b, c, d, e, f, g, h, w0, SHA256_K[base]);
-            let w1 = sha256_sched_4way(&mut w, base + 1);
-            sha256_round_4way!(h, a, b, c, d, e, f, g, w1, SHA256_K[base + 1]);
-            let w2 = sha256_sched_4way(&mut w, base + 2);
-            sha256_round_4way!(g, h, a, b, c, d, e, f, w2, SHA256_K[base + 2]);
-            let w3 = sha256_sched_4way(&mut w, base + 3);
-            sha256_round_4way!(f, g, h, a, b, c, d, e, w3, SHA256_K[base + 3]);
-            let w4 = sha256_sched_4way(&mut w, base + 4);
-            sha256_round_4way!(e, f, g, h, a, b, c, d, w4, SHA256_K[base + 4]);
-            let w5 = sha256_sched_4way(&mut w, base + 5);
-            sha256_round_4way!(d, e, f, g, h, a, b, c, w5, SHA256_K[base + 5]);
-            let w6 = sha256_sched_4way(&mut w, base + 6);
-            sha256_round_4way!(c, d, e, f, g, h, a, b, w6, SHA256_K[base + 6]);
-            let w7 = sha256_sched_4way(&mut w, base + 7);
-            sha256_round_4way!(b, c, d, e, f, g, h, a, w7, SHA256_K[base + 7]);
+            let w0 = sha256_sched_nway(&mut w, base);
+            sha256_round_nway!(W, a, b, c, d, e, f, g, h, w0, SHA256_K[base]);
+            let w1 = sha256_sched_nway(&mut w, base + 1);
+            sha256_round_nway!(W, h, a, b, c, d, e, f, g, w1, SHA256_K[base + 1]);
+            let w2 = sha256_sched_nway(&mut w, base + 2);
+            sha256_round_nway!(W, g, h, a, b, c, d, e, f, w2, SHA256_K[base + 2]);
+            let w3 = sha256_sched_nway(&mut w, base + 3);
+            sha256_round_nway!(W, f, g, h, a, b, c, d, e, w3, SHA256_K[base + 3]);
+            let w4 = sha256_sched_nway(&mut w, base + 4);
+            sha256_round_nway!(W, e, f, g, h, a, b, c, d, w4, SHA256_K[base + 4]);
+            let w5 = sha256_sched_nway(&mut w, base + 5);
+            sha256_round_nway!(W, d, e, f, g, h, a, b, c, w5, SHA256_K[base + 5]);
+            let w6 = sha256_sched_nway(&mut w, base + 6);
+            sha256_round_nway!(W, c, d, e, f, g, h, a, b, w6, SHA256_K[base + 6]);
+            let w7 = sha256_sched_nway(&mut w, base + 7);
+            sha256_round_nway!(W, b, c, d, e, f, g, h, a, w7, SHA256_K[base + 7]);
         }
 
-        for l in 0..4 {
+        for l in 0..W {
             state[0][l] = state[0][l].wrapping_add(a[l]);
             state[1][l] = state[1][l].wrapping_add(b[l]);
             state[2][l] = state[2][l].wrapping_add(c[l]);
@@ -240,31 +242,32 @@ mod impl_portable {
     }
 
     #[inline(always)]
-    fn unpack_nodes4(s0: V4, s1: V4, s2: V4, s3: V4) -> [Node; 4] {
-        [
-            [s0[0], s1[0], s2[0], s3[0]],
-            [s0[1], s1[1], s2[1], s3[1]],
-            [s0[2], s1[2], s2[2], s3[2]],
-            [s0[3], s1[3], s2[3], s3[3]],
-        ]
+    fn unpack_nodes<const W: usize>(s: &[[u32; W]; 4]) -> [Node; W] {
+        let mut out = [[0u32; 4]; W];
+        for l in 0..W {
+            out[l] = [s[0][l], s[1][l], s[2][l], s[3][l]];
+        }
+        out
     }
 
     #[inline(always)]
-    fn pack_nodes4(nodes: [Node; 4]) -> [V4; 4] {
-        [
-            [nodes[0][0], nodes[1][0], nodes[2][0], nodes[3][0]],
-            [nodes[0][1], nodes[1][1], nodes[2][1], nodes[3][1]],
-            [nodes[0][2], nodes[1][2], nodes[2][2], nodes[3][2]],
-            [nodes[0][3], nodes[1][3], nodes[2][3], nodes[3][3]],
-        ]
+    fn pack_nodes<const W: usize>(nodes: &[Node; W]) -> [[u32; W]; 4] {
+        let mut out = [[0u32; W]; 4];
+        for l in 0..W {
+            out[0][l] = nodes[l][0];
+            out[1][l] = nodes[l][1];
+            out[2][l] = nodes[l][2];
+            out[3][l] = nodes[l][3];
+        }
+        out
     }
 
     impl Sha256Midstate {
         pub fn from_pk_seed(pk_seed: &[u8; 16]) -> Self {
             let mut st = SHA256_IV;
             let mut words = [0u32; 16];
-            for i in 0..4 {
-                words[i] = u32::from_be_bytes(pk_seed[i * 4..(i + 1) * 4].try_into().unwrap());
+            for (i, slot) in words.iter_mut().enumerate().take(4) {
+                *slot = u32::from_be_bytes(pk_seed[i * 4..(i + 1) * 4].try_into().unwrap());
             }
             super::compress_block_portable(&mut st, &words);
             Self {
@@ -282,42 +285,83 @@ mod impl_portable {
         }
 
         #[inline(always)]
-        fn state4(&self) -> [V4; 8] {
+        fn state_n<const W: usize>(&self) -> [[u32; W]; 8] {
             [
-                [self.abcd[0]; 4],
-                [self.abcd[1]; 4],
-                [self.abcd[2]; 4],
-                [self.abcd[3]; 4],
-                [self.efgh[0]; 4],
-                [self.efgh[1]; 4],
-                [self.efgh[2]; 4],
-                [self.efgh[3]; 4],
+                [self.abcd[0]; W],
+                [self.abcd[1]; W],
+                [self.abcd[2]; W],
+                [self.abcd[3]; W],
+                [self.efgh[0]; W],
+                [self.efgh[1]; W],
+                [self.efgh[2]; W],
+                [self.efgh[3]; W],
             ]
         }
 
         #[inline(always)]
-        fn hash_f_4way_raw(&self, m0: [V4; 4], w6: V4, w7: V4, inp: [V4; 4]) -> [V4; 4] {
-            let mut st = self.state4();
+        fn hash_f_nway_raw<const W: usize>(
+            &self,
+            m0: [[u32; W]; 4],
+            w6: [u32; W],
+            w7: [u32; W],
+            inp: [[u32; W]; 4],
+        ) -> [[u32; W]; 4] {
+            let mut st = self.state_n::<W>();
             let w = [
                 m0[0],
                 m0[1],
                 m0[2],
-                or4(m0[3], shr16(w6)),
+                or_shr16(m0[3], w6),
                 shl16_or_shr16(w6, w7),
                 shl16_or_shr16(w7, inp[0]),
                 shl16_or_shr16(inp[0], inp[1]),
                 shl16_or_shr16(inp[1], inp[2]),
                 shl16_or_shr16(inp[2], inp[3]),
                 shl16_or_k(inp[3], 0x8000),
-                [0; 4],
-                [0; 4],
-                [0; 4],
-                [0; 4],
-                [0; 4],
-                [816; 4],
+                [0; W],
+                [0; W],
+                [0; W],
+                [0; W],
+                [0; W],
+                [816; W],
             ];
-            compress_block_4way(&mut st, &w);
+            compress_block_nway::<W>(&mut st, &w);
             [st[0], st[1], st[2], st[3]]
+        }
+
+        #[inline(always)]
+        fn hash_h_nway_var<const W: usize>(
+            &self,
+            m0: [u32; 4],
+            height: u32,
+            tree_idx: [u32; W],
+            lefts: &[Node; W],
+            rights: &[Node; W],
+        ) -> [Node; W] {
+            let l = pack_nodes(lefts);
+            let r = pack_nodes(rights);
+            let h = [height; W];
+            let mut st = self.state_n::<W>();
+            let w = [
+                [m0[0]; W],
+                [m0[1]; W],
+                [m0[2]; W],
+                [m0[3] | (height >> 16); W],
+                shl16_or_shr16(h, tree_idx),
+                shl16_or_shr16(tree_idx, l[0]),
+                shl16_or_shr16(l[0], l[1]),
+                shl16_or_shr16(l[1], l[2]),
+                shl16_or_shr16(l[2], l[3]),
+                shl16_or_shr16(l[3], r[0]),
+                shl16_or_shr16(r[0], r[1]),
+                shl16_or_shr16(r[1], r[2]),
+                shl16_or_shr16(r[2], r[3]),
+                shl16_or_k(r[3], 0x8000),
+                [0; W],
+                [944; W],
+            ];
+            compress_block_nway::<W>(&mut st, &w);
+            unpack_nodes(&[st[0], st[1], st[2], st[3]])
         }
 
         pub fn hash_f(&self, m0: [u32; 4], word6: u32, word7: u32, input: Node) -> Node {
@@ -357,13 +401,25 @@ mod impl_portable {
         }
 
         pub fn hash_h_4way(&self, m0: [u32; 4], height: u32, base_idx: u32, pairs: &[Node]) -> [Node; 4] {
-            self.hash_h_4way_var(
+            self.hash_h_nway_var::<4>(
                 m0,
                 height,
                 [base_idx, base_idx + 1, base_idx + 2, base_idx + 3],
-                [pairs[0], pairs[2], pairs[4], pairs[6]],
-                [pairs[1], pairs[3], pairs[5], pairs[7]],
+                &[pairs[0], pairs[2], pairs[4], pairs[6]],
+                &[pairs[1], pairs[3], pairs[5], pairs[7]],
             )
+        }
+
+        fn hash_h_16way(&self, m0: [u32; 4], height: u32, base_idx: u32, pairs: &[Node]) -> [Node; 16] {
+            let mut idxs = [0u32; 16];
+            let mut ls = [[0u32; 4]; 16];
+            let mut rs = [[0u32; 4]; 16];
+            for k in 0..16 {
+                idxs[k] = base_idx + k as u32;
+                ls[k] = pairs[2 * k];
+                rs[k] = pairs[2 * k + 1];
+            }
+            self.hash_h_nway_var::<16>(m0, height, idxs, &ls, &rs)
         }
 
         pub fn hash_f_4way_var(
@@ -373,13 +429,13 @@ mod impl_portable {
             word7: [u32; 4],
             inputs: [Node; 4],
         ) -> [Node; 4] {
-            let out = self.hash_f_4way_raw(
+            let out = self.hash_f_nway_raw::<4>(
                 [[m0[0]; 4], [m0[1]; 4], [m0[2]; 4], [m0[3]; 4]],
                 word6,
                 word7,
-                pack_nodes4(inputs),
+                pack_nodes(&inputs),
             );
-            unpack_nodes4(out[0], out[1], out[2], out[3])
+            unpack_nodes(&out)
         }
 
         pub fn hash_h_4way_var(
@@ -390,32 +446,10 @@ mod impl_portable {
             lefts: [Node; 4],
             rights: [Node; 4],
         ) -> [Node; 4] {
-            let l = pack_nodes4(lefts);
-            let r = pack_nodes4(rights);
-            let h = [height; 4];
-            let mut st = self.state4();
-            let w = [
-                [m0[0]; 4],
-                [m0[1]; 4],
-                [m0[2]; 4],
-                [m0[3] | (height >> 16); 4],
-                shl16_or_shr16(h, tree_idx),
-                shl16_or_shr16(tree_idx, l[0]),
-                shl16_or_shr16(l[0], l[1]),
-                shl16_or_shr16(l[1], l[2]),
-                shl16_or_shr16(l[2], l[3]),
-                shl16_or_shr16(l[3], r[0]),
-                shl16_or_shr16(r[0], r[1]),
-                shl16_or_shr16(r[1], r[2]),
-                shl16_or_shr16(r[2], r[3]),
-                shl16_or_k(r[3], 0x8000),
-                [0; 4],
-                [944; 4],
-            ];
-            compress_block_4way(&mut st, &w);
-            unpack_nodes4(st[0], st[1], st[2], st[3])
+            self.hash_h_nway_var::<4>(m0, height, tree_idx, &lefts, &rights)
         }
 
+        /// Longest-remaining-first dynamic-refill 16-way WOTS+ signature verification.
         pub fn wots_pk_from_sig_fast(
             &self,
             sig: &[Node; 35],
@@ -425,47 +459,95 @@ mod impl_portable {
             leaf: u32,
         ) -> Node {
             let m0_hash = adrs_m0_portable(layer, tree, 0, leaf);
+            let m0_16 = [[m0_hash[0]; 16], [m0_hash[1]; 16], [m0_hash[2]; 16], [m0_hash[3]; 16]];
             let mut ends = *sig;
-            let mut c = 0usize;
-            while c < 35 {
-                let batch = (35 - c).min(4);
-                let mut cs = [0u32; 4];
-                let mut ls = [15u8; 4];
-                let mut v = [[0u32; 4]; 4];
-                let mut min_l = 15u8;
-                for k in 0..4 {
-                    let ci = c + k.min(batch - 1);
-                    cs[k] = ci as u32;
-                    ls[k] = lens[ci];
-                    if ls[k] < min_l {
-                        min_l = ls[k];
+
+            let mut order = [0u8; 35];
+            let mut total = 0usize;
+            for rem in (1u8..=15).rev() {
+                let target_len = 15 - rem;
+                for (c, &len) in lens.iter().enumerate() {
+                    if len == target_len {
+                        order[total] = c as u8;
+                        total += 1;
                     }
-                    v[0][k] = sig[ci][0];
-                    v[1][k] = sig[ci][1];
-                    v[2][k] = sig[ci][2];
-                    v[3][k] = sig[ci][3];
                 }
-                for s in min_l..15 {
-                    let out = self.hash_f_4way_raw(
-                        [[m0_hash[0]; 4], [m0_hash[1]; 4], [m0_hash[2]; 4], [m0_hash[3]; 4]],
-                        cs,
-                        [s as u32; 4],
-                        v,
-                    );
-                    for k in 0..4 {
-                        if s >= ls[k] {
-                            v[0][k] = out[0][k];
-                            v[1][k] = out[1][k];
-                            v[2][k] = out[2][k];
-                            v[3][k] = out[3][k];
+            }
+
+            let mut lane_c = [0usize; 16];
+            let mut lane_s = [0u32; 16];
+            let mut lane_rem = [0u8; 16];
+            let mut v = [[0u32; 16]; 4];
+            let mut next_idx = 0usize;
+
+            for k in 0..16 {
+                if next_idx < total {
+                    let c = order[next_idx] as usize;
+                    next_idx += 1;
+                    lane_c[k] = c;
+                    lane_s[k] = lens[c] as u32;
+                    lane_rem[k] = 15 - lens[c];
+                    v[0][k] = sig[c][0];
+                    v[1][k] = sig[c][1];
+                    v[2][k] = sig[c][2];
+                    v[3][k] = sig[c][3];
+                }
+            }
+
+            loop {
+                let mut active = 0usize;
+                let mut cs = [0u32; 16];
+                for k in 0..16 {
+                    if lane_rem[k] > 0 {
+                        active += 1;
+                        cs[k] = lane_c[k] as u32;
+                    }
+                }
+                if active == 0 {
+                    break;
+                }
+                if active <= 2 {
+                    for k in 0..16 {
+                        if lane_rem[k] > 0 {
+                            let c = lane_c[k];
+                            let mut cur = [v[0][k], v[1][k], v[2][k], v[3][k]];
+                            for s in lane_s[k]..15 {
+                                cur = self.hash_f(m0_hash, c as u32, s, cur);
+                            }
+                            ends[c] = cur;
+                            lane_rem[k] = 0;
+                        }
+                    }
+                    break;
+                }
+
+                let out = self.hash_f_nway_raw::<16>(m0_16, cs, lane_s, v);
+                for k in 0..16 {
+                    if lane_rem[k] > 0 {
+                        v[0][k] = out[0][k];
+                        v[1][k] = out[1][k];
+                        v[2][k] = out[2][k];
+                        v[3][k] = out[3][k];
+                        lane_s[k] += 1;
+                        lane_rem[k] -= 1;
+                        if lane_rem[k] == 0 {
+                            ends[lane_c[k]] = [v[0][k], v[1][k], v[2][k], v[3][k]];
+                            if next_idx < total {
+                                let c = order[next_idx] as usize;
+                                next_idx += 1;
+                                lane_c[k] = c;
+                                lane_s[k] = lens[c] as u32;
+                                lane_rem[k] = 15 - lens[c];
+                                v[0][k] = sig[c][0];
+                                v[1][k] = sig[c][1];
+                                v[2][k] = sig[c][2];
+                                v[3][k] = sig[c][3];
+                            }
                         }
                     }
                 }
-                for k in 0..batch {
-                    ends[c + k] = [v[0][k], v[1][k], v[2][k], v[3][k]];
-                }
-                c += batch;
             }
+
             let mut adrs_c = [0u8; 22];
             adrs_c[0] = layer;
             adrs_c[1..9].copy_from_slice(&tree.to_be_bytes());
@@ -474,6 +556,7 @@ mod impl_portable {
             self.hash_tl_nodes(adrs_c, &ends)
         }
 
+        /// Longest-first dynamic-refill 16-way WOTS+ signing.
         pub fn wots_sign_fast(
             &self,
             sk_seed: Node,
@@ -484,66 +567,117 @@ mod impl_portable {
         ) -> [Node; 35] {
             let m0_prf = adrs_m0_portable(layer, tree, 5, leaf);
             let m0_hash = adrs_m0_portable(layer, tree, 0, leaf);
+            let m0_prf_16 = [[m0_prf[0]; 16], [m0_prf[1]; 16], [m0_prf[2]; 16], [m0_prf[3]; 16]];
+            let m0_hash_16 = [[m0_hash[0]; 16], [m0_hash[1]; 16], [m0_hash[2]; 16], [m0_hash[3]; 16]];
             let mut sig = [[0u32; 4]; 35];
-            let sk = [[sk_seed[0]; 4], [sk_seed[1]; 4], [sk_seed[2]; 4], [sk_seed[3]; 4]];
+            let sk = [[sk_seed[0]; 16], [sk_seed[1]; 16], [sk_seed[2]; 16], [sk_seed[3]; 16]];
 
             let mut c = 0usize;
             while c < 35 {
-                let batch = (35 - c).min(4);
-                let mut cs = [0u32; 4];
-                let mut ls = [0u8; 4];
-                let mut max_l = 0u8;
-                for k in 0..4 {
-                    let ci = c + k.min(batch - 1);
-                    cs[k] = ci as u32;
-                    ls[k] = lens[ci];
-                    if ls[k] > max_l {
-                        max_l = ls[k];
-                    }
+                let batch = (35 - c).min(16);
+                let mut cs = [0u32; 16];
+                for (k, slot) in cs.iter_mut().enumerate() {
+                    *slot = (c + k.min(batch - 1)) as u32;
                 }
-                let mut v = self.hash_f_4way_raw(
-                    [[m0_prf[0]; 4], [m0_prf[1]; 4], [m0_prf[2]; 4], [m0_prf[3]; 4]],
-                    cs,
-                    [0; 4],
-                    sk,
-                );
+                let out = self.hash_f_nway_raw::<16>(m0_prf_16, cs, [0; 16], sk);
                 for k in 0..batch {
-                    if ls[k] == 0 {
-                        sig[c + k] = [v[0][k], v[1][k], v[2][k], v[3][k]];
+                    sig[c + k] = [out[0][k], out[1][k], out[2][k], out[3][k]];
+                }
+                c += batch;
+            }
+
+            let mut order = [0u8; 35];
+            let mut total = 0usize;
+            for target_len in (1u8..=15).rev() {
+                for (ci, &len) in lens.iter().enumerate() {
+                    if len == target_len {
+                        order[total] = ci as u8;
+                        total += 1;
                     }
                 }
-                for s in 0..max_l {
-                    v = self.hash_f_4way_raw(
-                        [[m0_hash[0]; 4], [m0_hash[1]; 4], [m0_hash[2]; 4], [m0_hash[3]; 4]],
-                        cs,
-                        [s as u32; 4],
-                        v,
-                    );
-                    for k in 0..batch {
-                        if ls[k] == s + 1 {
-                            sig[c + k] = [v[0][k], v[1][k], v[2][k], v[3][k]];
+            }
+
+            let mut lane_c = [0usize; 16];
+            let mut lane_s = [0u32; 16];
+            let mut lane_rem = [0u8; 16];
+            let mut v = [[0u32; 16]; 4];
+            let mut next_idx = 0usize;
+
+            for k in 0..16 {
+                if next_idx < total {
+                    let ci = order[next_idx] as usize;
+                    next_idx += 1;
+                    lane_c[k] = ci;
+                    lane_s[k] = 0;
+                    lane_rem[k] = lens[ci];
+                    v[0][k] = sig[ci][0];
+                    v[1][k] = sig[ci][1];
+                    v[2][k] = sig[ci][2];
+                    v[3][k] = sig[ci][3];
+                }
+            }
+
+            loop {
+                let mut active = 0usize;
+                let mut cs = [0u32; 16];
+                for k in 0..16 {
+                    if lane_rem[k] > 0 {
+                        active += 1;
+                        cs[k] = lane_c[k] as u32;
+                    }
+                }
+                if active == 0 {
+                    break;
+                }
+                let out = self.hash_f_nway_raw::<16>(m0_hash_16, cs, lane_s, v);
+                for k in 0..16 {
+                    if lane_rem[k] > 0 {
+                        v[0][k] = out[0][k];
+                        v[1][k] = out[1][k];
+                        v[2][k] = out[2][k];
+                        v[3][k] = out[3][k];
+                        lane_s[k] += 1;
+                        lane_rem[k] -= 1;
+                        if lane_rem[k] == 0 {
+                            sig[lane_c[k]] = [v[0][k], v[1][k], v[2][k], v[3][k]];
+                            if next_idx < total {
+                                let ci = order[next_idx] as usize;
+                                next_idx += 1;
+                                lane_c[k] = ci;
+                                lane_s[k] = 0;
+                                lane_rem[k] = lens[ci];
+                                v[0][k] = sig[ci][0];
+                                v[1][k] = sig[ci][1];
+                                v[2][k] = sig[ci][2];
+                                v[3][k] = sig[ci][3];
+                            }
                         }
                     }
                 }
-                c += batch;
             }
             sig
         }
 
-        pub fn fors_verify_4trees_fast(
+        fn fors_verify_ntrees_fast<const W: usize>(
             &self,
             m0_fors: [u32; 4],
             height: usize,
-            mut idxs: [u32; 4],
-            sks: [Node; 4],
+            mut idxs: [u32; W],
+            sks: [Node; W],
             sig: &[u8],
-            base_pos: [usize; 4],
-        ) -> [Node; 4] {
-            let mut nodes = self.hash_f_4way_var(m0_fors, [0; 4], idxs, sks);
+            base_pos: [usize; W],
+        ) -> [Node; W] {
+            let f_out = self.hash_f_nway_raw::<W>(
+                [[m0_fors[0]; W], [m0_fors[1]; W], [m0_fors[2]; W], [m0_fors[3]; W]],
+                [0; W],
+                idxs,
+                pack_nodes(&sks),
+            );
+            let mut nodes = unpack_nodes(&f_out);
             for h in 1..=height {
-                let mut lefts = [[0u32; 4]; 4];
-                let mut rights = [[0u32; 4]; 4];
-                for l in 0..4 {
+                let mut lefts = [[0u32; 4]; W];
+                let mut rights = [[0u32; 4]; W];
+                for l in 0..W {
                     let a_off = base_pos[l] + h * 16;
                     let auth = bytes_to_node(sig[a_off..a_off + 16].try_into().unwrap());
                     let is_right = (idxs[l] & 1) == 1;
@@ -556,9 +690,35 @@ mod impl_portable {
                         rights[l] = auth;
                     }
                 }
-                nodes = self.hash_h_4way_var(m0_fors, h as u32, idxs, lefts, rights);
+                nodes = self.hash_h_nway_var::<W>(m0_fors, h as u32, idxs, &lefts, &rights);
             }
             nodes
+        }
+
+        pub fn fors_verify_4trees_fast(
+            &self,
+            m0_fors: [u32; 4],
+            height: usize,
+            idxs: [u32; 4],
+            sks: [Node; 4],
+            sig: &[u8],
+            base_pos: [usize; 4],
+        ) -> [Node; 4] {
+            self.fors_verify_ntrees_fast::<4>(m0_fors, height, idxs, sks, sig, base_pos)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn fors_verify_16trees_fast(
+            &self,
+            m0_fors: [u32; 4],
+            height: usize,
+            idxs: [u32; 16],
+            sks: [Node; 16],
+            sig: &[u8],
+            base_pos: [usize; 16],
+            _active: usize,
+        ) -> [Node; 16] {
+            self.fors_verify_ntrees_fast::<16>(m0_fors, height, idxs, sks, sig, base_pos)
         }
 
         pub fn wots_chain_table(
@@ -570,34 +730,24 @@ mod impl_portable {
         ) -> [[Node; 16]; 35] {
             let m0_prf = adrs_m0_portable(layer, tree, 5, leaf);
             let m0_hash = adrs_m0_portable(layer, tree, 0, leaf);
+            let m0_prf_16 = [[m0_prf[0]; 16], [m0_prf[1]; 16], [m0_prf[2]; 16], [m0_prf[3]; 16]];
+            let m0_hash_16 = [[m0_hash[0]; 16], [m0_hash[1]; 16], [m0_hash[2]; 16], [m0_hash[3]; 16]];
             let mut table = [[[0u32; 4]; 16]; 35];
-            let sk = [[sk_seed[0]; 4], [sk_seed[1]; 4], [sk_seed[2]; 4], [sk_seed[3]; 4]];
+            let sk = [[sk_seed[0]; 16], [sk_seed[1]; 16], [sk_seed[2]; 16], [sk_seed[3]; 16]];
 
             let mut c = 0usize;
             while c < 35 {
-                let batch = (35 - c).min(4);
-                let cs = [
-                    c as u32,
-                    (c + 1.min(batch - 1)) as u32,
-                    (c + 2.min(batch - 1)) as u32,
-                    (c + 3.min(batch - 1)) as u32,
-                ];
-                let mut v = self.hash_f_4way_raw(
-                    [[m0_prf[0]; 4], [m0_prf[1]; 4], [m0_prf[2]; 4], [m0_prf[3]; 4]],
-                    cs,
-                    [0; 4],
-                    sk,
-                );
+                let batch = (35 - c).min(16);
+                let mut cs = [0u32; 16];
+                for (k, slot) in cs.iter_mut().enumerate() {
+                    *slot = (c + k.min(batch - 1)) as u32;
+                }
+                let mut v = self.hash_f_nway_raw::<16>(m0_prf_16, cs, [0; 16], sk);
                 for k in 0..batch {
                     table[c + k][0] = [v[0][k], v[1][k], v[2][k], v[3][k]];
                 }
                 for s in 0..15usize {
-                    v = self.hash_f_4way_raw(
-                        [[m0_hash[0]; 4], [m0_hash[1]; 4], [m0_hash[2]; 4], [m0_hash[3]; 4]],
-                        cs,
-                        [s as u32; 4],
-                        v,
-                    );
+                    v = self.hash_f_nway_raw::<16>(m0_hash_16, cs, [s as u32; 16], v);
                     for k in 0..batch {
                         table[c + k][s + 1] = [v[0][k], v[1][k], v[2][k], v[3][k]];
                     }
@@ -621,34 +771,33 @@ mod impl_portable {
             self.hash_tl_nodes(adrs_c, &ends)
         }
 
-        /// 4-way SoA `T_35` over 4 consecutive WOTS+ leaves (`base_kp..base_kp+4`).
-        fn hash_tl35_4leaves(&self, layer: u8, tree: u64, base_kp: u32, ends: &[[V4; 4]; 35]) -> [Node; 4] {
-            let mut st = self.state4();
-            let w0 = [((layer as u32) << 24) | ((tree >> 40) as u32); 4];
-            let w1 = [(tree >> 8) as u32; 4];
-            let kps = [base_kp, base_kp + 1, base_kp + 2, base_kp + 3];
-            let w2 = [
-                (((tree & 0xFF) as u32) << 24) | (1u32 << 16) | (kps[0] >> 16),
-                (((tree & 0xFF) as u32) << 24) | (1u32 << 16) | (kps[1] >> 16),
-                (((tree & 0xFF) as u32) << 24) | (1u32 << 16) | (kps[2] >> 16),
-                (((tree & 0xFF) as u32) << 24) | (1u32 << 16) | (kps[3] >> 16),
-            ];
-            let w3 = [
-                (kps[0] & 0xFFFF) << 16,
-                (kps[1] & 0xFFFF) << 16,
-                (kps[2] & 0xFFFF) << 16,
-                (kps[3] & 0xFFFF) << 16,
-            ];
+        /// `W`-way SoA `T_35` over `W` consecutive WOTS+ leaves (`base_kp..base_kp+W`).
+        fn hash_tl35_nleaves<const W: usize>(
+            &self,
+            layer: u8,
+            tree: u64,
+            base_kp: u32,
+            ends: &[[[u32; W]; 4]; 35],
+        ) -> [Node; W] {
+            let mut st = self.state_n::<W>();
+            let w0 = [((layer as u32) << 24) | ((tree >> 40) as u32); W];
+            let w1 = [(tree >> 8) as u32; W];
+            let mut w2 = [0u32; W];
+            let mut w3 = [0u32; W];
+            let tree_lo = ((tree & 0xFF) as u32) << 24;
+            for l in 0..W {
+                let kp = base_kp + l as u32;
+                w2[l] = tree_lo | (1u32 << 16) | (kp >> 16);
+                w3[l] = (kp & 0xFFFF) << 16;
+            }
 
-            // Stream 140 u32 words (35 * 4) shifted by +22 bytes (5 words + 16 bits):
-            // total payload = 22 + 560 = 582 bytes (+64 midstate = 646 bytes = 5168 bits) -> 10 blocks.
-            let mut blk = [[0u32; 4]; 16];
+            let mut blk = [[0u32; W]; 16];
             blk[0] = w0;
             blk[1] = w1;
             blk[2] = w2;
             blk[3] = w3;
-            blk[4] = [0; 4];
-            let mut carry = [0u32; 4]; // upper 16 bits at byte 20..22 are 0
+            blk[4] = [0; W];
+            let mut carry = [0u32; W];
             let mut wi = 5usize;
 
             for node in ends {
@@ -657,24 +806,64 @@ mod impl_portable {
                     carry = word;
                     wi += 1;
                     if wi == 16 {
-                        compress_block_4way(&mut st, &blk);
+                        compress_block_nway::<W>(&mut st, &blk);
                         wi = 0;
                     }
                 }
             }
-            // Final partial word: remaining 16 bits of last word + 0x8000 padding, then zeros + bitlen 5168.
             blk[wi] = shl16_or_k(carry, 0x8000);
             wi += 1;
             while wi < 15 {
-                blk[wi] = [0; 4];
+                blk[wi] = [0; W];
                 wi += 1;
             }
-            blk[15] = [5168; 4];
-            compress_block_4way(&mut st, &blk);
-            unpack_nodes4(st[0], st[1], st[2], st[3])
+            blk[15] = [5168; W];
+            compress_block_nway::<W>(&mut st, &blk);
+            unpack_nodes(&[st[0], st[1], st[2], st[3]])
         }
 
-        fn wots_pkgen_4leaves_inner(
+        fn wots_pkgen_nleaves_inner<const W: usize>(
+            &self,
+            sk_seed: Node,
+            layer: u8,
+            tree: u64,
+            base_kp: u32,
+            mut capture: Option<(usize, &mut [[Node; 16]; 35])>,
+        ) -> [Node; W] {
+            let m0_0 = [((layer as u32) << 24) | ((tree >> 40) as u32); W];
+            let m0_1 = [(tree >> 8) as u32; W];
+            let tree_lo = ((tree & 0xFF) as u32) << 24;
+            let mut m0_2_prf = [0u32; W];
+            let mut m0_2_hash = [0u32; W];
+            let mut m0_3 = [0u32; W];
+            for l in 0..W {
+                let kp = base_kp + l as u32;
+                m0_2_prf[l] = tree_lo | (5u32 << 16) | (kp >> 16);
+                m0_2_hash[l] = tree_lo | (kp >> 16);
+                m0_3[l] = (kp & 0xFFFF) << 16;
+            }
+            let sk = [[sk_seed[0]; W], [sk_seed[1]; W], [sk_seed[2]; W], [sk_seed[3]; W]];
+            let mut ends = [[[0u32; W]; 4]; 35];
+
+            for c in 0..35usize {
+                let cv = [c as u32; W];
+                let mut v = self.hash_f_nway_raw::<W>([m0_0, m0_1, m0_2_prf, m0_3], cv, [0; W], sk);
+                if let Some((lane, ref mut tbl)) = capture {
+                    tbl[c][0] = [v[0][lane], v[1][lane], v[2][lane], v[3][lane]];
+                }
+                for s in 0..15usize {
+                    v = self.hash_f_nway_raw::<W>([m0_0, m0_1, m0_2_hash, m0_3], cv, [s as u32; W], v);
+                    if let Some((lane, ref mut tbl)) = capture {
+                        tbl[c][s + 1] = [v[0][lane], v[1][lane], v[2][lane], v[3][lane]];
+                    }
+                }
+                ends[c] = v;
+            }
+            self.hash_tl35_nleaves::<W>(layer, tree, base_kp, &ends)
+        }
+
+        /// 4 leaves x 4 chains = 16 lanes (97.2% utilization across 140 WOTS+ chains).
+        fn wots_pkgen_4leaves_16way(
             &self,
             sk_seed: Node,
             layer: u8,
@@ -682,49 +871,62 @@ mod impl_portable {
             base_kp: u32,
             mut capture: Option<(usize, &mut [[Node; 16]; 35])>,
         ) -> [Node; 4] {
-            let m0_0 = [((layer as u32) << 24) | ((tree >> 40) as u32); 4];
-            let m0_1 = [(tree >> 8) as u32; 4];
-            let kps = [base_kp, base_kp + 1, base_kp + 2, base_kp + 3];
-            let m0_2_prf = [
-                (((tree & 0xFF) as u32) << 24) | (5u32 << 16) | (kps[0] >> 16),
-                (((tree & 0xFF) as u32) << 24) | (5u32 << 16) | (kps[1] >> 16),
-                (((tree & 0xFF) as u32) << 24) | (5u32 << 16) | (kps[2] >> 16),
-                (((tree & 0xFF) as u32) << 24) | (5u32 << 16) | (kps[3] >> 16),
-            ];
-            let m0_2_hash = [
-                (((tree & 0xFF) as u32) << 24) | (kps[0] >> 16),
-                (((tree & 0xFF) as u32) << 24) | (kps[1] >> 16),
-                (((tree & 0xFF) as u32) << 24) | (kps[2] >> 16),
-                (((tree & 0xFF) as u32) << 24) | (kps[3] >> 16),
-            ];
-            let m0_3 = [
-                (kps[0] & 0xFFFF) << 16,
-                (kps[1] & 0xFFFF) << 16,
-                (kps[2] & 0xFFFF) << 16,
-                (kps[3] & 0xFFFF) << 16,
-            ];
-            let sk = [[sk_seed[0]; 4], [sk_seed[1]; 4], [sk_seed[2]; 4], [sk_seed[3]; 4]];
+            let m0_0 = [((layer as u32) << 24) | ((tree >> 40) as u32); 16];
+            let m0_1 = [(tree >> 8) as u32; 16];
+            let tree_lo = ((tree & 0xFF) as u32) << 24;
+            let mut m0_2_prf = [0u32; 16];
+            let mut m0_2_hash = [0u32; 16];
+            let mut m0_3 = [0u32; 16];
+            for k in 0..16 {
+                let kp = base_kp + (k & 3) as u32;
+                m0_2_prf[k] = tree_lo | (5u32 << 16) | (kp >> 16);
+                m0_2_hash[k] = tree_lo | (kp >> 16);
+                m0_3[k] = (kp & 0xFFFF) << 16;
+            }
+            let sk = [[sk_seed[0]; 16], [sk_seed[1]; 16], [sk_seed[2]; 16], [sk_seed[3]; 16]];
             let mut ends = [[[0u32; 4]; 4]; 35];
 
-            for c in 0..35usize {
-                let cv = [c as u32; 4];
-                let mut v = self.hash_f_4way_raw([m0_0, m0_1, m0_2_prf, m0_3], cv, [0; 4], sk);
-                if let Some((lane, ref mut tbl)) = capture {
-                    tbl[c][0] = [v[0][lane], v[1][lane], v[2][lane], v[3][lane]];
-                }
-                for s in 0..15usize {
-                    v = self.hash_f_4way_raw([m0_0, m0_1, m0_2_hash, m0_3], cv, [s as u32; 4], v);
-                    if let Some((lane, ref mut tbl)) = capture {
-                        tbl[c][s + 1] = [v[0][lane], v[1][lane], v[2][lane], v[3][lane]];
+            let mut c_base = 0usize;
+            while c_base < 35 {
+                let c_cnt = (35 - c_base).min(4);
+                let mut cs = [0u32; 16];
+                for c_off in 0..4 {
+                    let cv = (c_base + c_off.min(c_cnt - 1)) as u32;
+                    for l in 0..4 {
+                        cs[c_off * 4 + l] = cv;
                     }
                 }
-                ends[c] = v;
+                let mut v = self.hash_f_nway_raw::<16>([m0_0, m0_1, m0_2_prf, m0_3], cs, [0; 16], sk);
+                if let Some((lane, ref mut tbl)) = capture {
+                    for c_off in 0..c_cnt {
+                        let k = c_off * 4 + lane;
+                        tbl[c_base + c_off][0] = [v[0][k], v[1][k], v[2][k], v[3][k]];
+                    }
+                }
+                for s in 0..15usize {
+                    v = self.hash_f_nway_raw::<16>([m0_0, m0_1, m0_2_hash, m0_3], cs, [s as u32; 16], v);
+                    if let Some((lane, ref mut tbl)) = capture {
+                        for c_off in 0..c_cnt {
+                            let k = c_off * 4 + lane;
+                            tbl[c_base + c_off][s + 1] = [v[0][k], v[1][k], v[2][k], v[3][k]];
+                        }
+                    }
+                }
+                for c_off in 0..c_cnt {
+                    let base = c_off * 4;
+                    let dst = &mut ends[c_base + c_off];
+                    dst[0].copy_from_slice(&v[0][base..base + 4]);
+                    dst[1].copy_from_slice(&v[1][base..base + 4]);
+                    dst[2].copy_from_slice(&v[2][base..base + 4]);
+                    dst[3].copy_from_slice(&v[3][base..base + 4]);
+                }
+                c_base += c_cnt;
             }
-            self.hash_tl35_4leaves(layer, tree, base_kp, &ends)
+            self.hash_tl35_nleaves::<4>(layer, tree, base_kp, &ends)
         }
 
         pub fn wots_pkgen_4leaves(&self, sk_seed: Node, layer: u8, tree: u64, base_kp: u32) -> [Node; 4] {
-            self.wots_pkgen_4leaves_inner(sk_seed, layer, tree, base_kp, None)
+            self.wots_pkgen_4leaves_16way(sk_seed, layer, tree, base_kp, None)
         }
 
         pub fn wots_pkgen_4leaves_capture(
@@ -736,7 +938,7 @@ mod impl_portable {
             capture_lane: usize,
             out_table: &mut [[Node; 16]; 35],
         ) -> [Node; 4] {
-            self.wots_pkgen_4leaves_inner(sk_seed, layer, tree, base_kp, Some((capture_lane, out_table)))
+            self.wots_pkgen_4leaves_16way(sk_seed, layer, tree, base_kp, Some((capture_lane, out_table)))
         }
 
         pub fn wots_pkgen_16leaves(
@@ -745,18 +947,9 @@ mod impl_portable {
             layer: u8,
             tree: u64,
             base_kp: u32,
-            mut capture: Option<(usize, &mut [[Node; 16]; 35])>,
+            capture: Option<(usize, &mut [[Node; 16]; 35])>,
         ) -> [Node; 16] {
-            let mut out = [[0u32; 4]; 16];
-            for chunk in 0..4usize {
-                let cap = match capture {
-                    Some((lane, ref mut tbl)) if lane / 4 == chunk => Some((lane % 4, &mut **tbl)),
-                    _ => None,
-                };
-                let res = self.wots_pkgen_4leaves_inner(sk_seed, layer, tree, base_kp + (chunk * 4) as u32, cap);
-                out[chunk * 4..chunk * 4 + 4].copy_from_slice(&res);
-            }
-            out
+            self.wots_pkgen_nleaves_inner::<16>(sk_seed, layer, tree, base_kp, capture)
         }
 
         fn fors_subtree_le9(
@@ -772,34 +965,25 @@ mod impl_portable {
             let (auth_out, target_sk_out) = out;
             let num_leaves = 1usize << height;
             let mut level = [[0u32; 4]; 512];
-            let sk = [[sk_seed[0]; 4], [sk_seed[1]; 4], [sk_seed[2]; 4], [sk_seed[3]; 4]];
+            let sk = [[sk_seed[0]; 16], [sk_seed[1]; 16], [sk_seed[2]; 16], [sk_seed[3]; 16]];
+            let m0_prf_16 = [[m0_prf[0]; 16], [m0_prf[1]; 16], [m0_prf[2]; 16], [m0_prf[3]; 16]];
+            let m0_tree_16 = [[m0_tree[0]; 16], [m0_tree[1]; 16], [m0_tree[2]; 16], [m0_tree[3]; 16]];
             let mut i = 0usize;
             while i < num_leaves {
-                let idxs = [
-                    base_idx + i as u32,
-                    base_idx + (i + 1) as u32,
-                    base_idx + (i + 2) as u32,
-                    base_idx + (i + 3) as u32,
-                ];
-                let sk4 = self.hash_f_4way_raw(
-                    [[m0_prf[0]; 4], [m0_prf[1]; 4], [m0_prf[2]; 4], [m0_prf[3]; 4]],
-                    [0; 4],
-                    idxs,
-                    sk,
-                );
-                if let Some(t) = target_local && t >= i && t < i + 4 {
-                    let lane = t - i;
-                    *target_sk_out = [sk4[0][lane], sk4[1][lane], sk4[2][lane], sk4[3][lane]];
+                let batch = (num_leaves - i).min(16);
+                let mut idxs = [0u32; 16];
+                for (k, slot) in idxs.iter_mut().enumerate() {
+                    *slot = base_idx + (i + k.min(batch - 1)) as u32;
                 }
-                let lf4 = self.hash_f_4way_raw(
-                    [[m0_tree[0]; 4], [m0_tree[1]; 4], [m0_tree[2]; 4], [m0_tree[3]; 4]],
-                    [0; 4],
-                    idxs,
-                    sk4,
-                );
-                let nodes = unpack_nodes4(lf4[0], lf4[1], lf4[2], lf4[3]);
-                level[i..i + 4].copy_from_slice(&nodes);
-                i += 4;
+                let sk16 = self.hash_f_nway_raw::<16>(m0_prf_16, [0; 16], idxs, sk);
+                if let Some(t) = target_local && t >= i && t < i + batch {
+                    let lane = t - i;
+                    *target_sk_out = [sk16[0][lane], sk16[1][lane], sk16[2][lane], sk16[3][lane]];
+                }
+                let lf16 = self.hash_f_nway_raw::<16>(m0_tree_16, [0; 16], idxs, sk16);
+                let nodes = unpack_nodes(&lf16);
+                level[i..i + batch].copy_from_slice(&nodes[..batch]);
+                i += batch;
             }
             let mut width = num_leaves;
             let mut idx_opt = target_local;
@@ -813,6 +997,11 @@ mod impl_portable {
                 level_base >>= 1;
                 let h = (h_idx + 1) as u32;
                 let mut p = 0usize;
+                while p + 16 <= next_len {
+                    let out = self.hash_h_16way(m0_tree, h, level_base + p as u32, &level[2 * p..2 * p + 32]);
+                    level[p..p + 16].copy_from_slice(&out);
+                    p += 16;
+                }
                 while p + 4 <= next_len {
                     let out = self.hash_h_4way(m0_tree, h, level_base + p as u32, &level[2 * p..2 * p + 8]);
                     level[p..p + 4].copy_from_slice(&out);
@@ -910,7 +1099,7 @@ mod impl_portable {
         ) -> [Node; 4] {
             let idxs = [base_idx, base_idx + 1, base_idx + 2, base_idx + 3];
             let sk = [[sk_seed[0]; 4], [sk_seed[1]; 4], [sk_seed[2]; 4], [sk_seed[3]; 4]];
-            let sk4 = self.hash_f_4way_raw(
+            let sk4 = self.hash_f_nway_raw::<4>(
                 [[m0_prf[0]; 4], [m0_prf[1]; 4], [m0_prf[2]; 4], [m0_prf[3]; 4]],
                 [0; 4],
                 idxs,
@@ -920,13 +1109,13 @@ mod impl_portable {
                 let lane = (target_idx - base_idx) as usize;
                 *out_target_sk = Some([sk4[0][lane], sk4[1][lane], sk4[2][lane], sk4[3][lane]]);
             }
-            let lf4 = self.hash_f_4way_raw(
+            let lf4 = self.hash_f_nway_raw::<4>(
                 [[m0_tree[0]; 4], [m0_tree[1]; 4], [m0_tree[2]; 4], [m0_tree[3]; 4]],
                 [0; 4],
                 idxs,
                 sk4,
             );
-            unpack_nodes4(lf4[0], lf4[1], lf4[2], lf4[3])
+            unpack_nodes(&lf4)
         }
 
         pub fn hash_tl_nodes(&self, adrs_c: [u8; 22], nodes: &[Node]) -> Node {

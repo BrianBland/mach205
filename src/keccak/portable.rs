@@ -1,34 +1,35 @@
-//! Portable 100% safe, auto-vectorizable 4-way SoA Keccak-f[1600] backend.
+//! Portable 100% safe, auto-vectorizable 8-way SoA Keccak-f[1600] backend.
 //!
 //! Used automatically on targets without `aarch64`/`x86_64` hardware intrinsics,
 //! or on any platform when the crate is built with `--no-default-features`
 //! (disabling the default `simd` feature).
 //!
-//! Uses fixed `[u64; 4]` lanes with Round-23 output truncation and zero-allocation
-//! bottom-up FORS/XMSS reduction so LLVM lowers directly to AVX2, NEON, RVV, or
-//! WASM SIMD128 with zero `unsafe`.
+//! Uses fixed `[u64; 8]` lanes with 2-round ping-pong buffers, Round-23 output
+//! truncation, longest-first dynamic-refill WOTS verification, and zero-allocation
+//! bottom-up FORS/XMSS reduction so LLVM lowers directly to ARMv8.2 `sha3` NEON,
+//! AVX2/AVX-512, RVV, or WASM SIMD128 with zero `unsafe`.
 
 #[cfg(not(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64"))))]
 mod impl_portable {
     use super::super::{KECCAK_RC, ShakeContext, ShakeNode, bytes_to_shake_node, shake_adrs_lanes};
     use crate::params::{ADRS_WOTS_HASH, ADRS_WOTS_PK, ADRS_WOTS_PRF};
 
-    type V4 = [u64; 4];
+    type V8 = [u64; 8];
 
     #[inline(always)]
-    fn xor2(a: V4, b: V4) -> V4 {
-        let mut out = [0u64; 4];
-        for l in 0..4 {
+    fn xor2(a: V8, b: V8) -> V8 {
+        let mut out = [0u64; 8];
+        for l in 0..8 {
             out[l] = a[l] ^ b[l];
         }
         out
     }
 
-    /// One 4-way Keccak-f[1600] round from `src` into `dst` (distinct buffers guarantee
+    /// One 8-way Keccak-f[1600] round from `src` into `dst` (distinct buffers guarantee
     /// non-aliasing so LLVM emits native SIMD without per-round copies).
     #[inline(always)]
-    fn keccak_round_4way(src: &[V4; 25], dst: &mut [V4; 25], rc: u64) {
-        for l in 0..4 {
+    fn keccak_round_8way(src: &[V8; 25], dst: &mut [V8; 25], rc: u64) {
+        for l in 0..8 {
             let a0 = src[0][l];
             let a1 = src[1][l];
             let a2 = src[2][l];
@@ -121,21 +122,21 @@ mod impl_portable {
         }
     }
 
-    /// 4-way SoA Keccak-f[1600] using 2-round ping-pong buffers (zero per-round copies).
+    /// 8-way SoA Keccak-f[1600] using 2-round ping-pong buffers (zero per-round copies).
     /// When `TRUNC_R23` is true, Round 23 computes only the 4 lanes needed for the 16-byte
     /// FIPS 205 output (`st[0..2]`).
     #[inline]
-    fn keccak_f1600_4way<const TRUNC_R23: bool>(st: &mut [V4; 25]) {
-        let mut buf = [[0u64; 4]; 25];
+    fn keccak_f1600_8way<const TRUNC_R23: bool>(st: &mut [V8; 25]) {
+        let mut buf = [[0u64; 8]; 25];
         for pair in 0..11 {
-            keccak_round_4way(st, &mut buf, KECCAK_RC[pair * 2]);
-            keccak_round_4way(&buf, st, KECCAK_RC[pair * 2 + 1]);
+            keccak_round_8way(st, &mut buf, KECCAK_RC[pair * 2]);
+            keccak_round_8way(&buf, st, KECCAK_RC[pair * 2 + 1]);
         }
-        keccak_round_4way(st, &mut buf, KECCAK_RC[22]);
+        keccak_round_8way(st, &mut buf, KECCAK_RC[22]);
 
         if TRUNC_R23 {
             let rc23 = KECCAK_RC[23];
-            for l in 0..4 {
+            for l in 0..8 {
                 let c0 = buf[0][l] ^ buf[5][l] ^ buf[10][l] ^ buf[15][l] ^ buf[20][l];
                 let c1 = buf[1][l] ^ buf[6][l] ^ buf[11][l] ^ buf[16][l] ^ buf[21][l];
                 let c2 = buf[2][l] ^ buf[7][l] ^ buf[12][l] ^ buf[17][l] ^ buf[22][l];
@@ -156,79 +157,89 @@ mod impl_portable {
                 st[1][l] = b1 ^ ((!b2) & b3);
             }
         } else {
-            keccak_round_4way(&buf, st, KECCAK_RC[23]);
+            keccak_round_8way(&buf, st, KECCAK_RC[23]);
         }
     }
 
     #[inline(always)]
-    fn pack_w5(word6: [u32; 4], word7: [u32; 4]) -> V4 {
-        [
-            (word6[0].swap_bytes() as u64) | ((word7[0].swap_bytes() as u64) << 32),
-            (word6[1].swap_bytes() as u64) | ((word7[1].swap_bytes() as u64) << 32),
-            (word6[2].swap_bytes() as u64) | ((word7[2].swap_bytes() as u64) << 32),
-            (word6[3].swap_bytes() as u64) | ((word7[3].swap_bytes() as u64) << 32),
-        ]
+    fn pack_w5(word6: [u32; 8], word7: [u32; 8]) -> V8 {
+        let mut out = [0u64; 8];
+        for l in 0..8 {
+            out[l] = (word6[l].swap_bytes() as u64) | ((word7[l].swap_bytes() as u64) << 32);
+        }
+        out
     }
 
     #[inline(always)]
-    fn unpack_nodes(l0: V4, l1: V4) -> [ShakeNode; 4] {
-        [
-            [l0[0], l1[0]],
-            [l0[1], l1[1]],
-            [l0[2], l1[2]],
-            [l0[3], l1[3]],
-        ]
+    fn unpack_nodes(l0: V8, l1: V8) -> [ShakeNode; 8] {
+        let mut out = [[0u64; 2]; 8];
+        for l in 0..8 {
+            out[l] = [l0[l], l1[l]];
+        }
+        out
+    }
+
+    #[inline(always)]
+    fn adrs2_consecutive(adrs_type: u8, base_leaf: u32) -> V8 {
+        let mut out = [0u64; 8];
+        let ty = (adrs_type as u64) << 24;
+        for (l, slot) in out.iter_mut().enumerate() {
+            *slot = ty | (((base_leaf + l as u32).swap_bytes() as u64) << 32);
+        }
+        out
     }
 
     impl ShakeContext {
         #[inline(always)]
-        fn hash_f_4way_adrs4(
+        fn hash_f_8way_adrs8(
             &self,
             adrs0: u64,
             adrs1: u64,
-            adrs2: V4,
-            w5: V4,
-            inp0: V4,
-            inp1: V4,
-        ) -> (V4, V4) {
-            let mut st = [[0u64; 4]; 25];
-            st[0] = [self.pk_seed[0]; 4];
-            st[1] = [self.pk_seed[1]; 4];
-            st[2] = [adrs0; 4];
-            st[3] = [adrs1; 4];
+            adrs2: V8,
+            w5: V8,
+            inp0: V8,
+            inp1: V8,
+        ) -> (V8, V8) {
+            let mut st = [[0u64; 8]; 25];
+            st[0] = [self.pk_seed[0]; 8];
+            st[1] = [self.pk_seed[1]; 8];
+            st[2] = [adrs0; 8];
+            st[3] = [adrs1; 8];
             st[4] = adrs2;
             st[5] = w5;
             st[6] = inp0;
             st[7] = inp1;
-            st[8] = [0x1F; 4];
-            st[16] = [0x8000_0000_0000_0000; 4];
-            keccak_f1600_4way::<true>(&mut st);
+            st[8] = [0x1F; 8];
+            st[16] = [0x8000_0000_0000_0000; 8];
+            keccak_f1600_8way::<true>(&mut st);
             (st[0], st[1])
         }
 
         #[inline(always)]
-        fn hash_h_4way(
+        fn hash_h_8way(
             &self,
             adrs02: [u64; 3],
             height: u32,
-            tree_idx: [u32; 4],
-            lefts: [ShakeNode; 4],
-            rights: [ShakeNode; 4],
-        ) -> [ShakeNode; 4] {
-            let mut st = [[0u64; 4]; 25];
-            st[0] = [self.pk_seed[0]; 4];
-            st[1] = [self.pk_seed[1]; 4];
-            st[2] = [adrs02[0]; 4];
-            st[3] = [adrs02[1]; 4];
-            st[4] = [adrs02[2]; 4];
-            st[5] = pack_w5([height; 4], tree_idx);
-            st[6] = [lefts[0][0], lefts[1][0], lefts[2][0], lefts[3][0]];
-            st[7] = [lefts[0][1], lefts[1][1], lefts[2][1], lefts[3][1]];
-            st[8] = [rights[0][0], rights[1][0], rights[2][0], rights[3][0]];
-            st[9] = [rights[0][1], rights[1][1], rights[2][1], rights[3][1]];
-            st[10] = [0x1F; 4];
-            st[16] = [0x8000_0000_0000_0000; 4];
-            keccak_f1600_4way::<true>(&mut st);
+            tree_idx: [u32; 8],
+            lefts: [ShakeNode; 8],
+            rights: [ShakeNode; 8],
+        ) -> [ShakeNode; 8] {
+            let mut st = [[0u64; 8]; 25];
+            st[0] = [self.pk_seed[0]; 8];
+            st[1] = [self.pk_seed[1]; 8];
+            st[2] = [adrs02[0]; 8];
+            st[3] = [adrs02[1]; 8];
+            st[4] = [adrs02[2]; 8];
+            st[5] = pack_w5([height; 8], tree_idx);
+            for l in 0..8 {
+                st[6][l] = lefts[l][0];
+                st[7][l] = lefts[l][1];
+                st[8][l] = rights[l][0];
+                st[9][l] = rights[l][1];
+            }
+            st[10] = [0x1F; 8];
+            st[16] = [0x8000_0000_0000_0000; 8];
+            keccak_f1600_8way::<true>(&mut st);
             unpack_nodes(st[0], st[1])
         }
 
@@ -240,14 +251,11 @@ mod impl_portable {
             lefts: [ShakeNode; 3],
             rights: [ShakeNode; 3],
         ) -> [ShakeNode; 3] {
-            let out = self.hash_h_4way(
-                adrs02,
-                height,
-                [tree_idx[0], tree_idx[1], tree_idx[2], tree_idx[2]],
-                [lefts[0], lefts[1], lefts[2], lefts[2]],
-                [rights[0], rights[1], rights[2], rights[2]],
-            );
-            [out[0], out[1], out[2]]
+            [
+                self.hash_h(adrs02, height, tree_idx[0], lefts[0], rights[0]),
+                self.hash_h(adrs02, height, tree_idx[1], lefts[1], rights[1]),
+                self.hash_h(adrs02, height, tree_idx[2], lefts[2], rights[2]),
+            ]
         }
 
         pub fn hash_h_2way(
@@ -264,88 +272,73 @@ mod impl_portable {
             ]
         }
 
-        /// 4-way SoA `T_35` over 4 consecutive WOTS+ leaves (`base_leaf..base_leaf+4`).
-        fn hash_tl35_4leaves(
+        /// 8-way SoA `T_35` over 8 consecutive WOTS+ leaves (`base_leaf..base_leaf+8`).
+        fn hash_tl35_8leaves(
             &self,
             layer: u8,
             tree: u64,
             base_leaf: u32,
-            ends0: &[V4; 35],
-            ends1: &[V4; 35],
-        ) -> [ShakeNode; 4] {
+            ends0: &[V8; 35],
+            ends1: &[V8; 35],
+        ) -> [ShakeNode; 8] {
             let a0 = (layer as u64) << 24;
             let a1 = tree.swap_bytes();
-            let a2 = [
-                ((ADRS_WOTS_PK as u64) << 24) | ((base_leaf.swap_bytes() as u64) << 32),
-                ((ADRS_WOTS_PK as u64) << 24) | (((base_leaf + 1).swap_bytes() as u64) << 32),
-                ((ADRS_WOTS_PK as u64) << 24) | (((base_leaf + 2).swap_bytes() as u64) << 32),
-                ((ADRS_WOTS_PK as u64) << 24) | (((base_leaf + 3).swap_bytes() as u64) << 32),
-            ];
-            let mut st = [[0u64; 4]; 25];
-            st[0] = [self.pk_seed[0]; 4];
-            st[1] = [self.pk_seed[1]; 4];
-            st[2] = [a0; 4];
-            st[3] = [a1; 4];
+            let a2 = adrs2_consecutive(ADRS_WOTS_PK, base_leaf);
+            let mut st = [[0u64; 8]; 25];
+            st[0] = [self.pk_seed[0]; 8];
+            st[1] = [self.pk_seed[1]; 8];
+            st[2] = [a0; 8];
+            st[3] = [a1; 8];
             st[4] = a2;
             let mut lane = 6usize;
             for c in 0..35usize {
                 st[lane] = xor2(st[lane], ends0[c]);
                 lane += 1;
                 if lane == 17 {
-                    keccak_f1600_4way::<false>(&mut st);
+                    keccak_f1600_8way::<false>(&mut st);
                     lane = 0;
                 }
                 st[lane] = xor2(st[lane], ends1[c]);
                 lane += 1;
                 if lane == 17 {
-                    keccak_f1600_4way::<false>(&mut st);
+                    keccak_f1600_8way::<false>(&mut st);
                     lane = 0;
                 }
             }
-            st[lane] = xor2(st[lane], [0x1F; 4]);
-            st[16] = xor2(st[16], [0x8000_0000_0000_0000; 4]);
-            keccak_f1600_4way::<true>(&mut st);
+            st[lane] = xor2(st[lane], [0x1F; 8]);
+            st[16] = xor2(st[16], [0x8000_0000_0000_0000; 8]);
+            keccak_f1600_8way::<true>(&mut st);
             unpack_nodes(st[0], st[1])
         }
 
-        /// 4-way SoA `wots_pkgen_4leaves`: 4 leaves x 35 chains x 16 steps + 4-way `T_35`.
-        fn wots_pkgen_4leaves(
+        /// Native 8-way SoA `wots_pkgen_8leaves`: 8 leaves x 35 chains x 16 steps + 8-way `T_35`.
+        pub fn wots_pkgen_8leaves(
             &self,
             sk_seed: ShakeNode,
             layer: u8,
             tree: u64,
             base_leaf: u32,
             mut capture: Option<(usize, &mut [[ShakeNode; 16]; 35])>,
-        ) -> [ShakeNode; 4] {
+        ) -> [ShakeNode; 8] {
             let a0 = (layer as u64) << 24;
             let a1 = tree.swap_bytes();
-            let prf2 = [
-                ((ADRS_WOTS_PRF as u64) << 24) | ((base_leaf.swap_bytes() as u64) << 32),
-                ((ADRS_WOTS_PRF as u64) << 24) | (((base_leaf + 1).swap_bytes() as u64) << 32),
-                ((ADRS_WOTS_PRF as u64) << 24) | (((base_leaf + 2).swap_bytes() as u64) << 32),
-                ((ADRS_WOTS_PRF as u64) << 24) | (((base_leaf + 3).swap_bytes() as u64) << 32),
-            ];
-            let hash2 = [
-                ((ADRS_WOTS_HASH as u64) << 24) | ((base_leaf.swap_bytes() as u64) << 32),
-                ((ADRS_WOTS_HASH as u64) << 24) | (((base_leaf + 1).swap_bytes() as u64) << 32),
-                ((ADRS_WOTS_HASH as u64) << 24) | (((base_leaf + 2).swap_bytes() as u64) << 32),
-                ((ADRS_WOTS_HASH as u64) << 24) | (((base_leaf + 3).swap_bytes() as u64) << 32),
-            ];
-            let sk0 = [sk_seed[0]; 4];
-            let sk1 = [sk_seed[1]; 4];
-            let mut ends0 = [[0u64; 4]; 35];
-            let mut ends1 = [[0u64; 4]; 35];
+            let prf2 = adrs2_consecutive(ADRS_WOTS_PRF, base_leaf);
+            let hash2 = adrs2_consecutive(ADRS_WOTS_HASH, base_leaf);
+            let sk0 = [sk_seed[0]; 8];
+            let sk1 = [sk_seed[1]; 8];
+            let mut ends0 = [[0u64; 8]; 35];
+            let mut ends1 = [[0u64; 8]; 35];
 
             for c in 0..35usize {
                 let c_be = (c as u32).swap_bytes() as u64;
                 let (mut v0, mut v1) =
-                    self.hash_f_4way_adrs4(a0, a1, prf2, [c_be; 4], sk0, sk1);
+                    self.hash_f_8way_adrs8(a0, a1, prf2, [c_be; 8], sk0, sk1);
                 if let Some((cap_lane, ref mut tbl)) = capture {
                     tbl[c][0] = [v0[cap_lane], v1[cap_lane]];
                 }
                 for s in 0..15usize {
                     let w5 = c_be | (((s as u32).swap_bytes() as u64) << 32);
-                    (v0, v1) = self.hash_f_4way_adrs4(a0, a1, hash2, [w5; 4], v0, v1);
+                    (v0, v1) = self.hash_f_8way_adrs8(a0, a1, hash2, [w5; 8], v0, v1);
                     if let Some((cap_lane, ref mut tbl)) = capture {
                         tbl[c][s + 1] = [v0[cap_lane], v1[cap_lane]];
                     }
@@ -353,26 +346,7 @@ mod impl_portable {
                 ends0[c] = v0;
                 ends1[c] = v1;
             }
-            self.hash_tl35_4leaves(layer, tree, base_leaf, &ends0, &ends1)
-        }
-
-        /// 8-leaf batch built as two full 4-way SoA passes (zero wasted lanes).
-        pub fn wots_pkgen_8leaves(
-            &self,
-            sk_seed: ShakeNode,
-            layer: u8,
-            tree: u64,
-            base_leaf: u32,
-            capture: Option<(usize, &mut [[ShakeNode; 16]; 35])>,
-        ) -> [ShakeNode; 8] {
-            let (cap0, cap1) = match capture {
-                Some((lane, tbl)) if lane < 4 => (Some((lane, tbl)), None),
-                Some((lane, tbl)) => (None, Some((lane - 4, tbl))),
-                None => (None, None),
-            };
-            let lo = self.wots_pkgen_4leaves(sk_seed, layer, tree, base_leaf, cap0);
-            let hi = self.wots_pkgen_4leaves(sk_seed, layer, tree, base_leaf + 4, cap1);
-            [lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]]
+            self.hash_tl35_8leaves(layer, tree, base_leaf, &ends0, &ends1)
         }
 
         pub fn wots_pkgen_1leaf(&self, sk_seed: ShakeNode, layer: u8, tree: u64, leaf: u32) -> ShakeNode {
@@ -388,23 +362,21 @@ mod impl_portable {
             let prf = shake_adrs_lanes(layer, tree, ADRS_WOTS_PRF, leaf, 0, 0);
             let hash = shake_adrs_lanes(layer, tree, ADRS_WOTS_HASH, leaf, 0, 0);
             let mut tbl = [[[0u64; 2]; 16]; 35];
-            let sk0 = [sk_seed[0]; 4];
-            let sk1 = [sk_seed[1]; 4];
+            let sk0 = [sk_seed[0]; 8];
+            let sk1 = [sk_seed[1]; 8];
 
             let mut c = 0usize;
             while c < 35 {
-                let batch = (35 - c).min(4);
-                let cs = [
-                    c as u32,
-                    (c + 1.min(batch - 1)) as u32,
-                    (c + 2.min(batch - 1)) as u32,
-                    (c + 3.min(batch - 1)) as u32,
-                ];
-                let (mut v0, mut v1) = self.hash_f_4way_adrs4(
+                let batch = (35 - c).min(8);
+                let mut cs = [0u32; 8];
+                for (k, slot) in cs.iter_mut().enumerate() {
+                    *slot = (c + k.min(batch - 1)) as u32;
+                }
+                let (mut v0, mut v1) = self.hash_f_8way_adrs8(
                     prf[0],
                     prf[1],
-                    [prf[2]; 4],
-                    pack_w5(cs, [0; 4]),
+                    [prf[2]; 8],
+                    pack_w5(cs, [0; 8]),
                     sk0,
                     sk1,
                 );
@@ -412,11 +384,11 @@ mod impl_portable {
                     tbl[c + k][0] = [v0[k], v1[k]];
                 }
                 for s in 0..15u32 {
-                    (v0, v1) = self.hash_f_4way_adrs4(
+                    (v0, v1) = self.hash_f_8way_adrs8(
                         hash[0],
                         hash[1],
-                        [hash[2]; 4],
-                        pack_w5(cs, [s; 4]),
+                        [hash[2]; 8],
+                        pack_w5(cs, [s; 8]),
                         v0,
                         v1,
                     );
@@ -430,7 +402,7 @@ mod impl_portable {
         }
 
         pub fn wots_pkgen_3leaves(&self, sk_seed: ShakeNode, layer: u8, tree: u64, base_leaf: u32) -> [ShakeNode; 3] {
-            let res = self.wots_pkgen_4leaves(sk_seed, layer, tree, base_leaf, None);
+            let res = self.wots_pkgen_8leaves(sk_seed, layer, tree, base_leaf, None);
             [res[0], res[1], res[2]]
         }
 
@@ -442,7 +414,7 @@ mod impl_portable {
             base_leaf: u32,
             capture: Option<(usize, &mut [[ShakeNode; 16]; 35])>,
         ) -> [ShakeNode; 2] {
-            let res = self.wots_pkgen_4leaves(sk_seed, layer, tree, base_leaf, capture);
+            let res = self.wots_pkgen_8leaves(sk_seed, layer, tree, base_leaf, capture);
             [res[0], res[1]]
         }
 
@@ -455,10 +427,11 @@ mod impl_portable {
             capture_lane: usize,
             out_table: &mut [[ShakeNode; 16]; 35],
         ) -> [ShakeNode; 3] {
-            let res = self.wots_pkgen_4leaves(sk_seed, layer, tree, base_leaf, Some((capture_lane, out_table)));
+            let res = self.wots_pkgen_8leaves(sk_seed, layer, tree, base_leaf, Some((capture_lane, out_table)));
             [res[0], res[1], res[2]]
         }
 
+        /// Longest-remaining-first dynamic-refill 8-way WOTS+ signature verification.
         pub fn wots_pk_from_sig_fast(
             &self,
             sig: &[ShakeNode; 35],
@@ -469,48 +442,99 @@ mod impl_portable {
         ) -> ShakeNode {
             let hash = shake_adrs_lanes(layer, tree, ADRS_WOTS_HASH, leaf, 0, 0);
             let mut ends = *sig;
-            let mut c = 0usize;
-            while c < 35 {
-                let batch = (35 - c).min(4);
-                let mut cs = [0u32; 4];
-                let mut ls = [15u8; 4];
-                let mut v0 = [0u64; 4];
-                let mut v1 = [0u64; 4];
-                let mut min_l = 15u8;
-                for k in 0..4 {
-                    let ci = c + k.min(batch - 1);
-                    cs[k] = ci as u32;
-                    ls[k] = lens[ci];
-                    if ls[k] < min_l {
-                        min_l = ls[k];
+
+            let mut order = [0u8; 35];
+            let mut total = 0usize;
+            for rem in (1u8..=15).rev() {
+                let target_len = 15 - rem;
+                for (c, &len) in lens.iter().enumerate() {
+                    if len == target_len {
+                        order[total] = c as u8;
+                        total += 1;
                     }
-                    v0[k] = sig[ci][0];
-                    v1[k] = sig[ci][1];
                 }
-                for s in min_l..15 {
-                    let (n0, n1) = self.hash_f_4way_adrs4(
-                        hash[0],
-                        hash[1],
-                        [hash[2]; 4],
-                        pack_w5(cs, [s as u32; 4]),
-                        v0,
-                        v1,
-                    );
-                    for k in 0..4 {
-                        if s >= ls[k] {
-                            v0[k] = n0[k];
-                            v1[k] = n1[k];
+            }
+
+            let mut lane_c = [0usize; 8];
+            let mut lane_s = [0u32; 8];
+            let mut lane_rem = [0u8; 8];
+            let mut v0 = [0u64; 8];
+            let mut v1 = [0u64; 8];
+            let mut next_idx = 0usize;
+
+            for k in 0..8 {
+                if next_idx < total {
+                    let c = order[next_idx] as usize;
+                    next_idx += 1;
+                    lane_c[k] = c;
+                    lane_s[k] = lens[c] as u32;
+                    lane_rem[k] = 15 - lens[c];
+                    v0[k] = sig[c][0];
+                    v1[k] = sig[c][1];
+                }
+            }
+
+            loop {
+                let mut active = 0usize;
+                let mut cs = [0u32; 8];
+                for k in 0..8 {
+                    if lane_rem[k] > 0 {
+                        active += 1;
+                        cs[k] = lane_c[k] as u32;
+                    }
+                }
+                if active == 0 {
+                    break;
+                }
+                if active == 1 {
+                    for k in 0..8 {
+                        if lane_rem[k] > 0 {
+                            let c = lane_c[k];
+                            let mut cur = [v0[k], v1[k]];
+                            for s in lane_s[k]..15 {
+                                cur = self.hash_f([hash[0], hash[1], hash[2]], c as u32, s, cur);
+                            }
+                            ends[c] = cur;
+                            lane_rem[k] = 0;
+                        }
+                    }
+                    break;
+                }
+
+                let (n0, n1) = self.hash_f_8way_adrs8(
+                    hash[0],
+                    hash[1],
+                    [hash[2]; 8],
+                    pack_w5(cs, lane_s),
+                    v0,
+                    v1,
+                );
+                for k in 0..8 {
+                    if lane_rem[k] > 0 {
+                        v0[k] = n0[k];
+                        v1[k] = n1[k];
+                        lane_s[k] += 1;
+                        lane_rem[k] -= 1;
+                        if lane_rem[k] == 0 {
+                            ends[lane_c[k]] = [v0[k], v1[k]];
+                            if next_idx < total {
+                                let c = order[next_idx] as usize;
+                                next_idx += 1;
+                                lane_c[k] = c;
+                                lane_s[k] = lens[c] as u32;
+                                lane_rem[k] = 15 - lens[c];
+                                v0[k] = sig[c][0];
+                                v1[k] = sig[c][1];
+                            }
                         }
                     }
                 }
-                for k in 0..batch {
-                    ends[c + k] = [v0[k], v1[k]];
-                }
-                c += batch;
             }
+
             self.hash_tl_nodes(shake_adrs_lanes(layer, tree, ADRS_WOTS_PK, leaf, 0, 0), &ends)
         }
 
+        /// Longest-first dynamic-refill 8-way WOTS+ signing.
         pub fn wots_sign_fast(
             &self,
             sk_seed: ShakeNode,
@@ -522,57 +546,105 @@ mod impl_portable {
             let prf = shake_adrs_lanes(layer, tree, ADRS_WOTS_PRF, leaf, 0, 0);
             let hash = shake_adrs_lanes(layer, tree, ADRS_WOTS_HASH, leaf, 0, 0);
             let mut sig = [[0u64; 2]; 35];
-            let sk0 = [sk_seed[0]; 4];
-            let sk1 = [sk_seed[1]; 4];
+            let sk0 = [sk_seed[0]; 8];
+            let sk1 = [sk_seed[1]; 8];
 
             let mut c = 0usize;
             while c < 35 {
-                let batch = (35 - c).min(4);
-                let mut cs = [0u32; 4];
-                let mut ls = [0u8; 4];
-                let mut max_l = 0u8;
-                for k in 0..4 {
-                    let ci = c + k.min(batch - 1);
-                    cs[k] = ci as u32;
-                    ls[k] = lens[ci];
-                    if ls[k] > max_l {
-                        max_l = ls[k];
-                    }
+                let batch = (35 - c).min(8);
+                let mut cs = [0u32; 8];
+                for (k, slot) in cs.iter_mut().enumerate() {
+                    *slot = (c + k.min(batch - 1)) as u32;
                 }
-                let (mut v0, mut v1) = self.hash_f_4way_adrs4(
+                let (v0, v1) = self.hash_f_8way_adrs8(
                     prf[0],
                     prf[1],
-                    [prf[2]; 4],
-                    pack_w5(cs, [0; 4]),
+                    [prf[2]; 8],
+                    pack_w5(cs, [0; 8]),
                     sk0,
                     sk1,
                 );
                 for k in 0..batch {
-                    if ls[k] == 0 {
-                        sig[c + k] = [v0[k], v1[k]];
+                    sig[c + k] = [v0[k], v1[k]];
+                }
+                c += batch;
+            }
+
+            let mut order = [0u8; 35];
+            let mut total = 0usize;
+            for target_len in (1u8..=15).rev() {
+                for (ci, &len) in lens.iter().enumerate() {
+                    if len == target_len {
+                        order[total] = ci as u8;
+                        total += 1;
                     }
                 }
-                for s in 0..max_l {
-                    (v0, v1) = self.hash_f_4way_adrs4(
-                        hash[0],
-                        hash[1],
-                        [hash[2]; 4],
-                        pack_w5(cs, [s as u32; 4]),
-                        v0,
-                        v1,
-                    );
-                    for k in 0..batch {
-                        if ls[k] == s + 1 {
-                            sig[c + k] = [v0[k], v1[k]];
+            }
+
+            let mut lane_c = [0usize; 8];
+            let mut lane_s = [0u32; 8];
+            let mut lane_rem = [0u8; 8];
+            let mut v0 = [0u64; 8];
+            let mut v1 = [0u64; 8];
+            let mut next_idx = 0usize;
+
+            for k in 0..8 {
+                if next_idx < total {
+                    let ci = order[next_idx] as usize;
+                    next_idx += 1;
+                    lane_c[k] = ci;
+                    lane_s[k] = 0;
+                    lane_rem[k] = lens[ci];
+                    v0[k] = sig[ci][0];
+                    v1[k] = sig[ci][1];
+                }
+            }
+
+            loop {
+                let mut active = 0usize;
+                let mut cs = [0u32; 8];
+                for k in 0..8 {
+                    if lane_rem[k] > 0 {
+                        active += 1;
+                        cs[k] = lane_c[k] as u32;
+                    }
+                }
+                if active == 0 {
+                    break;
+                }
+                let (n0, n1) = self.hash_f_8way_adrs8(
+                    hash[0],
+                    hash[1],
+                    [hash[2]; 8],
+                    pack_w5(cs, lane_s),
+                    v0,
+                    v1,
+                );
+                for k in 0..8 {
+                    if lane_rem[k] > 0 {
+                        v0[k] = n0[k];
+                        v1[k] = n1[k];
+                        lane_s[k] += 1;
+                        lane_rem[k] -= 1;
+                        if lane_rem[k] == 0 {
+                            sig[lane_c[k]] = [v0[k], v1[k]];
+                            if next_idx < total {
+                                let ci = order[next_idx] as usize;
+                                next_idx += 1;
+                                lane_c[k] = ci;
+                                lane_s[k] = 0;
+                                lane_rem[k] = lens[ci];
+                                v0[k] = sig[ci][0];
+                                v1[k] = sig[ci][1];
+                            }
                         }
                     }
                 }
-                c += batch;
             }
             sig
         }
 
-        /// Zero-allocation 4-way SoA bottom-up FORS subtree reduction (`height <= 9`).
+        /// Zero-allocation 8-way SoA bottom-up FORS subtree reduction (`height <= 9`).
         fn fors_subtree_le9(
             &self,
             sk_seed: ShakeNode,
@@ -586,26 +658,25 @@ mod impl_portable {
             let (auth_out, target_sk_out) = out;
             let num_leaves = 1usize << height;
             let mut level = [[0u64; 2]; 512];
-            let sk0 = [sk_seed[0]; 4];
-            let sk1 = [sk_seed[1]; 4];
+            let sk0 = [sk_seed[0]; 8];
+            let sk1 = [sk_seed[1]; 8];
             let mut i = 0usize;
             while i < num_leaves {
-                let idxs = [
-                    base_idx + i as u32,
-                    base_idx + (i + 1) as u32,
-                    base_idx + (i + 2) as u32,
-                    base_idx + (i + 3) as u32,
-                ];
-                let w5 = pack_w5([0; 4], idxs);
-                let (s0, s1) = self.hash_f_4way_adrs4(adrs_prf[0], adrs_prf[1], [adrs_prf[2]; 4], w5, sk0, sk1);
-                if let Some(t) = target_local && t >= i && t < i + 4 {
+                let batch = (num_leaves - i).min(8);
+                let mut idxs = [0u32; 8];
+                for (k, slot) in idxs.iter_mut().enumerate() {
+                    *slot = base_idx + (i + k.min(batch - 1)) as u32;
+                }
+                let w5 = pack_w5([0; 8], idxs);
+                let (s0, s1) = self.hash_f_8way_adrs8(adrs_prf[0], adrs_prf[1], [adrs_prf[2]; 8], w5, sk0, sk1);
+                if let Some(t) = target_local && t >= i && t < i + batch {
                     let lane = t - i;
                     *target_sk_out = [s0[lane], s1[lane]];
                 }
-                let (l0, l1) = self.hash_f_4way_adrs4(adrs_tree[0], adrs_tree[1], [adrs_tree[2]; 4], w5, s0, s1);
+                let (l0, l1) = self.hash_f_8way_adrs8(adrs_tree[0], adrs_tree[1], [adrs_tree[2]; 8], w5, s0, s1);
                 let nodes = unpack_nodes(l0, l1);
-                level[i..i + 4].copy_from_slice(&nodes);
-                i += 4;
+                level[i..i + batch].copy_from_slice(&nodes[..batch]);
+                i += batch;
             }
             self.xmss_merkle_subtree_inplace(
                 adrs_tree,
@@ -665,34 +736,14 @@ mod impl_portable {
                 auth[h - 1] = subroots[idx ^ 1];
                 let next_len = width >> 1;
                 level_base >>= 1;
-                if next_len >= 4 {
-                    let mut p = 0usize;
-                    while p + 4 <= next_len {
-                        let out = self.hash_h_4way(
-                            adrs_tree,
-                            h as u32,
-                            [
-                                level_base + p as u32,
-                                level_base + (p + 1) as u32,
-                                level_base + (p + 2) as u32,
-                                level_base + (p + 3) as u32,
-                            ],
-                            [subroots[2 * p], subroots[2 * p + 2], subroots[2 * p + 4], subroots[2 * p + 6]],
-                            [subroots[2 * p + 1], subroots[2 * p + 3], subroots[2 * p + 5], subroots[2 * p + 7]],
-                        );
-                        subroots[p..p + 4].copy_from_slice(&out);
-                        p += 4;
-                    }
-                } else {
-                    for p in 0..next_len {
-                        subroots[p] = self.hash_h(
-                            adrs_tree,
-                            h as u32,
-                            level_base + p as u32,
-                            subroots[2 * p],
-                            subroots[2 * p + 1],
-                        );
-                    }
+                for p in 0..next_len {
+                    subroots[p] = self.hash_h(
+                        adrs_tree,
+                        h as u32,
+                        level_base + p as u32,
+                        subroots[2 * p],
+                        subroots[2 * p + 1],
+                    );
                 }
                 width = next_len;
                 idx >>= 1;
@@ -700,7 +751,7 @@ mod impl_portable {
             (target_sk, auth, subroots[0])
         }
 
-        /// Zero-allocation in-place 4-way SoA XMSS Merkle reduction.
+        /// Zero-allocation in-place 8-way SoA XMSS Merkle reduction.
         pub fn xmss_merkle_inplace(
             &self,
             adrs02: [u64; 3],
@@ -712,7 +763,7 @@ mod impl_portable {
             self.xmss_merkle_subtree_inplace(adrs02, hp, 0, Some(target_leaf), leaves, auth_out)
         }
 
-        /// Zero-allocation in-place 4-way SoA Merkle reduction for a subtree starting at `base_idx`.
+        /// Zero-allocation in-place 8-way SoA Merkle reduction for a subtree starting at `base_idx`.
         pub fn xmss_merkle_subtree_inplace(
             &self,
             adrs02: [u64; 3],
@@ -734,21 +785,18 @@ mod impl_portable {
                 level_base >>= 1;
                 let h = (h_idx + 1) as u32;
                 let mut p = 0usize;
-                while p + 4 <= next_len {
-                    let out = self.hash_h_4way(
-                        adrs02,
-                        h,
-                        [
-                            level_base + p as u32,
-                            level_base + (p + 1) as u32,
-                            level_base + (p + 2) as u32,
-                            level_base + (p + 3) as u32,
-                        ],
-                        [leaves[2 * p], leaves[2 * p + 2], leaves[2 * p + 4], leaves[2 * p + 6]],
-                        [leaves[2 * p + 1], leaves[2 * p + 3], leaves[2 * p + 5], leaves[2 * p + 7]],
-                    );
-                    leaves[p..p + 4].copy_from_slice(&out);
-                    p += 4;
+                while p + 8 <= next_len {
+                    let mut idxs = [0u32; 8];
+                    let mut ls = [[0u64; 2]; 8];
+                    let mut rs = [[0u64; 2]; 8];
+                    for k in 0..8 {
+                        idxs[k] = level_base + (p + k) as u32;
+                        ls[k] = leaves[2 * (p + k)];
+                        rs[k] = leaves[2 * (p + k) + 1];
+                    }
+                    let out = self.hash_h_8way(adrs02, h, idxs, ls, rs);
+                    leaves[p..p + 8].copy_from_slice(&out);
+                    p += 8;
                 }
                 while p < next_len {
                     leaves[p] = self.hash_h(
@@ -765,7 +813,7 @@ mod impl_portable {
             leaves[0]
         }
 
-        /// Merge top 3 FORS levels (14 trees x 8 height-9 subroots) using 4-way SoA.
+        /// Merge top 3 FORS levels (14 trees x 8 height-9 subroots) using 8-way SoA.
         pub fn fors_merge_top3_14(
             &self,
             adrs_tree: [u64; 3],
@@ -778,14 +826,20 @@ mod impl_portable {
             for t in 0..14usize {
                 let idx = (fors_indices[t] >> 9) as usize;
                 auths_out[t * 12 + 9] = subroots[t * 8 + (idx ^ 1)];
-                let out = self.hash_h_4way(
-                    adrs_tree,
-                    10,
-                    [(t as u32) * 4, (t as u32) * 4 + 1, (t as u32) * 4 + 2, (t as u32) * 4 + 3],
-                    [subroots[t * 8], subroots[t * 8 + 2], subroots[t * 8 + 4], subroots[t * 8 + 6]],
-                    [subroots[t * 8 + 1], subroots[t * 8 + 3], subroots[t * 8 + 5], subroots[t * 8 + 7]],
-                );
-                lvl10[t * 4..t * 4 + 4].copy_from_slice(&out);
+            }
+            let mut g = 0usize;
+            while g < 56 {
+                let mut idxs = [0u32; 8];
+                let mut ls = [[0u64; 2]; 8];
+                let mut rs = [[0u64; 2]; 8];
+                for k in 0..8 {
+                    idxs[k] = (g + k) as u32;
+                    ls[k] = subroots[2 * (g + k)];
+                    rs[k] = subroots[2 * (g + k) + 1];
+                }
+                let out = self.hash_h_8way(adrs_tree, 10, idxs, ls, rs);
+                lvl10[g..g + 8].copy_from_slice(&out);
+                g += 8;
             }
             let mut lvl11 = [[0u64; 2]; 28];
             for t in 0..14usize {
@@ -794,56 +848,70 @@ mod impl_portable {
             }
             let mut g = 0usize;
             while g < 28 {
-                let out = self.hash_h_4way(
-                    adrs_tree,
-                    11,
-                    [g as u32, (g + 1) as u32, (g + 2) as u32, (g + 3) as u32],
-                    [lvl10[2 * g], lvl10[2 * g + 2], lvl10[2 * g + 4], lvl10[2 * g + 6]],
-                    [lvl10[2 * g + 1], lvl10[2 * g + 3], lvl10[2 * g + 5], lvl10[2 * g + 7]],
-                );
-                lvl11[g..g + 4].copy_from_slice(&out);
-                g += 4;
+                let batch = (28 - g).min(8);
+                let mut idxs = [0u32; 8];
+                let mut ls = [[0u64; 2]; 8];
+                let mut rs = [[0u64; 2]; 8];
+                for k in 0..8 {
+                    let gi = g + k.min(batch - 1);
+                    idxs[k] = gi as u32;
+                    ls[k] = lvl10[2 * gi];
+                    rs[k] = lvl10[2 * gi + 1];
+                }
+                let out = self.hash_h_8way(adrs_tree, 11, idxs, ls, rs);
+                lvl11[g..g + batch].copy_from_slice(&out[..batch]);
+                g += batch;
             }
             for t in 0..14usize {
                 let idx = (fors_indices[t] >> 11) as usize;
                 auths_out[t * 12 + 11] = lvl11[t * 2 + (idx ^ 1)];
             }
-            for base in (0..12usize).step_by(4) {
-                let out = self.hash_h_4way(
-                    adrs_tree,
-                    12,
-                    [base as u32, (base + 1) as u32, (base + 2) as u32, (base + 3) as u32],
-                    [lvl11[2 * base], lvl11[2 * base + 2], lvl11[2 * base + 4], lvl11[2 * base + 6]],
-                    [lvl11[2 * base + 1], lvl11[2 * base + 3], lvl11[2 * base + 5], lvl11[2 * base + 7]],
-                );
-                roots_out[base..base + 4].copy_from_slice(&out);
+            for base in [0usize, 8] {
+                let batch = (14 - base).min(8);
+                let mut idxs = [0u32; 8];
+                let mut ls = [[0u64; 2]; 8];
+                let mut rs = [[0u64; 2]; 8];
+                for k in 0..8 {
+                    let gi = base + k.min(batch - 1);
+                    idxs[k] = gi as u32;
+                    ls[k] = lvl11[2 * gi];
+                    rs[k] = lvl11[2 * gi + 1];
+                }
+                let out = self.hash_h_8way(adrs_tree, 12, idxs, ls, rs);
+                roots_out[base..base + batch].copy_from_slice(&out[..batch]);
             }
-            roots_out[12] = self.hash_h(adrs_tree, 12, 12, lvl11[24], lvl11[25]);
-            roots_out[13] = self.hash_h(adrs_tree, 12, 13, lvl11[26], lvl11[27]);
         }
 
-        fn fors_verify_4trees_fast(
+        #[allow(clippy::too_many_arguments)]
+        pub fn fors_verify_8trees_fast(
             &self,
             adrs_tree: [u64; 3],
             height: usize,
-            mut idxs: [u32; 4],
-            sks: [ShakeNode; 4],
+            mut idxs: [u32; 8],
+            sks: [ShakeNode; 8],
             sig: &[u8],
-            base_pos: [usize; 4],
-        ) -> [ShakeNode; 4] {
-            let (n0, n1) = self.hash_f_4way_adrs4(
+            base_pos: [usize; 8],
+            _active: usize,
+        ) -> [ShakeNode; 8] {
+            let mut sk0 = [0u64; 8];
+            let mut sk1 = [0u64; 8];
+            for l in 0..8 {
+                sk0[l] = sks[l][0];
+                sk1[l] = sks[l][1];
+            }
+            let (n0, n1) = self.hash_f_8way_adrs8(
                 adrs_tree[0],
                 adrs_tree[1],
-                [adrs_tree[2]; 4],
-                pack_w5([0; 4], idxs),
-                [sks[0][0], sks[1][0], sks[2][0], sks[3][0]],
-                [sks[0][1], sks[1][1], sks[2][1], sks[3][1]],
+                [adrs_tree[2]; 8],
+                pack_w5([0; 8], idxs),
+                sk0,
+                sk1,
             );
             let mut nodes = unpack_nodes(n0, n1);
             for h in 1..=height {
-                let mut lefts = [[0u64; 2]; 4];
-                let mut rights = [[0u64; 2]; 4];
-                for l in 0..4 {
+                let mut lefts = [[0u64; 2]; 8];
+                let mut rights = [[0u64; 2]; 8];
+                for l in 0..8 {
                     let a_off = base_pos[l] + h * 16;
                     let auth = bytes_to_shake_node(sig[a_off..a_off + 16].try_into().unwrap());
                     let is_right = (idxs[l] & 1) == 1;
@@ -856,39 +924,9 @@ mod impl_portable {
                         rights[l] = auth;
                     }
                 }
-                nodes = self.hash_h_4way(adrs_tree, h as u32, idxs, lefts, rights);
+                nodes = self.hash_h_8way(adrs_tree, h as u32, idxs, lefts, rights);
             }
             nodes
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        pub fn fors_verify_8trees_fast(
-            &self,
-            adrs_tree: [u64; 3],
-            height: usize,
-            idxs: [u32; 8],
-            sks: [ShakeNode; 8],
-            sig: &[u8],
-            base_pos: [usize; 8],
-            _active: usize,
-        ) -> [ShakeNode; 8] {
-            let lo = self.fors_verify_4trees_fast(
-                adrs_tree,
-                height,
-                [idxs[0], idxs[1], idxs[2], idxs[3]],
-                [sks[0], sks[1], sks[2], sks[3]],
-                sig,
-                [base_pos[0], base_pos[1], base_pos[2], base_pos[3]],
-            );
-            let hi = self.fors_verify_4trees_fast(
-                adrs_tree,
-                height,
-                [idxs[4], idxs[5], idxs[6], idxs[7]],
-                [sks[4], sks[5], sks[6], sks[7]],
-                sig,
-                [base_pos[4], base_pos[5], base_pos[6], base_pos[7]],
-            );
-            [lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]]
         }
 
         pub fn fors_verify_3trees_fast(
@@ -900,13 +938,17 @@ mod impl_portable {
             sig: &[u8],
             base_pos: [usize; 3],
         ) -> [ShakeNode; 3] {
-            let out = self.fors_verify_4trees_fast(
+            let out = self.fors_verify_8trees_fast(
                 adrs_tree,
                 height,
-                [idxs[0], idxs[1], idxs[2], idxs[2]],
-                [sks[0], sks[1], sks[2], sks[2]],
+                [idxs[0], idxs[1], idxs[2], idxs[2], idxs[2], idxs[2], idxs[2], idxs[2]],
+                [sks[0], sks[1], sks[2], sks[2], sks[2], sks[2], sks[2], sks[2]],
                 sig,
-                [base_pos[0], base_pos[1], base_pos[2], base_pos[2]],
+                [
+                    base_pos[0], base_pos[1], base_pos[2], base_pos[2],
+                    base_pos[2], base_pos[2], base_pos[2], base_pos[2],
+                ],
+                3,
             );
             [out[0], out[1], out[2]]
         }

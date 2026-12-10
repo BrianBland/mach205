@@ -127,7 +127,11 @@ For `SLH-DSA-SHAKE-128s` / `128f`, use `mach205::slh_shake::{Shake128s, Shake128
 
 ### Cargo Features
 
-- **`simd` (enabled by default)**: Enables hand-tuned `aarch64` (ARMv8 `sha2`/ARMv8.2 `sha3` NEON) and `x86_64` (AVX-512 + SHA-NI, runtime-dispatched) backends. Disable with `--no-default-features` to compile the **100% safe, zero-`unsafe` auto-vectorizable 4-way SoA portable backends** (`src/{sha2,keccak}/portable.rs`) on any target (RISC-V, WASM, PowerPC, s390x, or audit-strict builds). On Apple M4 Max, LLVM auto-vectorizes the safe portable Keccak backend directly to ARMv8.2 `xar`/`bcax`/`eor3`/`rax1` (`SHAKE-128s` `193.2 ms` 1T / `26.4 ms` 14T — `1.56×` / `11.4×` vs 1T `slh-dsa 0.2.0`; `SHAKE-128f` `9.83 ms` 1T / `1.44 ms` 10T; `SHA2-128s` `183.9 ms` 1T / `28.3 ms` 14T pure software SHA-256).
+- **`simd` (enabled by default)**: Enables hand-tuned `aarch64` (ARMv8 `sha2`/ARMv8.2 `sha3` NEON) and `x86_64` (AVX-512 + SHA-NI, runtime-dispatched) backends. Disable with `--no-default-features` to compile the **100% safe, zero-`unsafe` auto-vectorizable portable backends** (`8-way [u64; 8]` Keccak, `16-way [u32; 16]` + `4×4` SHA-256, longest-first dynamic-refill WOTS verify) on any target (RISC-V, WASM, PowerPC, s390x, or audit-strict builds). On Apple M4 Max (`--no-default-features`, zero `unsafe` in crypto):
+  - **`SHA2-128s`**: `103.9 ms` 1T (`6.7×` vs pure-Rust `fips205`), **`10.7 ms`** 14T stateless / **`9.0 ms`** +top (`7.8×` vs 1T hw-SHA2 `slh-dsa`), Verify `133 µs` (`81.0k`/s 14T batch).
+  - **`SHA2-128f`**: `5.08 ms` 1T (`6.8×` vs pure-Rust `fips205`), **`0.588 ms`** 10T stateless / **`0.482 ms`** +d5 (`7.3×` vs 1T hw-SHA2 `slh-dsa`), Verify `364 µs` (`28.6k`/s 14T batch).
+  - **`SHAKE-128s`**: `151.7–161.7 ms` 1T (`1.9×–2.0×` vs `slh-dsa`, `2.0×–2.2×` vs OpenSSL ARMv8.2 `sha3` asm), **`15.4–16.0 ms`** 14T stateless / **`13.9–14.9 ms`** +top (`19×–22×` vs `slh-dsa`), Verify `169–175 µs` (`56.7k`/s 14T batch — **`1.65×`** vs 14T `slh-dsa`).
+  - **`SHAKE-128f`**: `7.33–7.44 ms` 1T (`1.9×–2.0×` vs `slh-dsa`, `2.1×–2.2×` vs OpenSSL asm), **`0.996–1.05 ms`** 10T stateless / **`0.722–0.946 ms`** +d5, Verify `459–476 µs` (`19.8k`/s 14T batch — **`1.61×`** vs 14T `slh-dsa`).
 - **`metal-gpu`**: Apple Silicon Metal GPU signing & distinct-key batch verification (`MetalSlhEngine`, `MetalShakeEngine`, `MetalVerifyEngine`).
 - **`rocm-gpu`**: Zero-dependency Linux AMD ROCm/HIP GPU signing & batch verification (`RocmSlhEngine`, `RocmShakeEngine`, `RocmVerifyEngine`).
 
@@ -142,12 +146,12 @@ src/
 │   ├── mod.rs           # Shared Sha256Midstate, SHA256_K const fn, PRF_msg / H_msg
 │   ├── aarch64.rs       # ARMv8 sha2 60-round 4-way NEON backend
 │   ├── x86_64.rs        # x86_64 16-way AVX-512 + SHA-NI backend
-│   └── portable.rs      # 100% safe auto-vectorizable 4-way SoA SHA-256 fallback (0 unsafe)
+│   └── portable.rs      # 100% safe auto-vectorizable 16-way / 4x4 SoA SHA-256 fallback (0 unsafe)
 ├── keccak/
 │   ├── mod.rs           # Shared ShakeContext, KECCAK_RC const fn, SHAKE256 XOF
 │   ├── aarch64.rs       # ARMv8.2 sha3 3-way hybrid (2 NEON + 1 GPR) backend
 │   ├── x86_64.rs        # x86_64 8-way AVX-512 backend
-│   └── portable.rs      # 100% safe auto-vectorizable 4-way SoA Keccak-f[1600] fallback (0 unsafe)
+│   └── portable.rs      # 100% safe auto-vectorizable 8-way SoA Keccak-f[1600] fallback (0 unsafe)
 ├── slh.rs               # Shared FIPS 205 SLH-DSA-SHA2-128{s,f} + verify_batch
 ├── slh_shake.rs         # Shared FIPS 205 SLH-DSA-SHAKE-128{s,f} + verify_batch_shake
 ├── gpu_metal.rs         # Apple Metal GPU SHA2 hybrid signer

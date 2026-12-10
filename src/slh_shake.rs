@@ -209,59 +209,95 @@ impl<P: Sha2Cat1Params> CachedHypertreeShake<P> {
             let flat = SyncUnsafeSlice::new(vec![[0u64; 2]; num_trees * stride]);
 
             if num_trees == 1 {
-                let groups = l.div_ceil(3);
-                pool.run_tasks(groups, &|g: usize| {
-                    let base_leaf = g * 3;
-                    if base_leaf + 3 <= l {
-                        let res = sk.ctx.wots_pkgen_3leaves(sk.sk_seed, layer_u8, 0, base_leaf as u32);
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let groups = l / 8;
+                    pool.run_tasks(groups, &|g: usize| {
+                        let base_leaf = g * 8;
+                        let res = sk.ctx.wots_pkgen_8leaves(sk.sk_seed, layer_u8, 0, base_leaf as u32, None);
                         unsafe {
                             let dst = flat.ptr().add(l + base_leaf);
-                            *dst = res[0];
-                            *dst.add(1) = res[1];
-                            *dst.add(2) = res[2];
+                            core::ptr::copy_nonoverlapping(res.as_ptr(), dst, 8);
                         }
-                    } else {
-                        for leaf in base_leaf..l {
-                            let pk = sk.ctx.wots_pkgen_1leaf(sk.sk_seed, layer_u8, 0, leaf as u32);
+                    });
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                {
+                    let groups = l.div_ceil(3);
+                    pool.run_tasks(groups, &|g: usize| {
+                        let base_leaf = g * 3;
+                        if base_leaf + 3 <= l {
+                            let res = sk.ctx.wots_pkgen_3leaves(sk.sk_seed, layer_u8, 0, base_leaf as u32);
                             unsafe {
-                                *flat.ptr().add(l + leaf) = pk;
+                                let dst = flat.ptr().add(l + base_leaf);
+                                *dst = res[0];
+                                *dst.add(1) = res[1];
+                                *dst.add(2) = res[2];
+                            }
+                        } else {
+                            for leaf in base_leaf..l {
+                                let pk = sk.ctx.wots_pkgen_1leaf(sk.sk_seed, layer_u8, 0, leaf as u32);
+                                unsafe {
+                                    *flat.ptr().add(l + leaf) = pk;
+                                }
                             }
                         }
-                    }
-                });
+                    });
+                }
                 let mut vec = flat.into_inner();
                 Self::fill_heap_internal(&sk.ctx, layer_u8, 0, &mut vec[..stride]);
                 layers.push(vec);
             } else {
                 pool.run_tasks(num_trees, &|tree_idx: usize| {
                     let base = tree_idx * stride;
-                    let mut leaf = 0usize;
-                    while leaf + 3 <= l {
-                        let res = sk.ctx.wots_pkgen_3leaves(
-                            sk.sk_seed,
-                            layer_u8,
-                            tree_idx as u64,
-                            leaf as u32,
-                        );
-                        unsafe {
-                            let dst = flat.ptr().add(base + l + leaf);
-                            *dst = res[0];
-                            *dst.add(1) = res[1];
-                            *dst.add(2) = res[2];
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        let mut leaf = 0usize;
+                        while leaf + 8 <= l {
+                            let res = sk.ctx.wots_pkgen_8leaves(
+                                sk.sk_seed,
+                                layer_u8,
+                                tree_idx as u64,
+                                leaf as u32,
+                                None,
+                            );
+                            unsafe {
+                                let dst = flat.ptr().add(base + l + leaf);
+                                core::ptr::copy_nonoverlapping(res.as_ptr(), dst, 8);
+                            }
+                            leaf += 8;
                         }
-                        leaf += 3;
                     }
-                    while leaf < l {
-                        let pk = sk.ctx.wots_pkgen_1leaf(
-                            sk.sk_seed,
-                            layer_u8,
-                            tree_idx as u64,
-                            leaf as u32,
-                        );
-                        unsafe {
-                            *flat.ptr().add(base + l + leaf) = pk;
+                    #[cfg(not(target_arch = "x86_64"))]
+                    {
+                        let mut leaf = 0usize;
+                        while leaf + 3 <= l {
+                            let res = sk.ctx.wots_pkgen_3leaves(
+                                sk.sk_seed,
+                                layer_u8,
+                                tree_idx as u64,
+                                leaf as u32,
+                            );
+                            unsafe {
+                                let dst = flat.ptr().add(base + l + leaf);
+                                *dst = res[0];
+                                *dst.add(1) = res[1];
+                                *dst.add(2) = res[2];
+                            }
+                            leaf += 3;
                         }
-                        leaf += 1;
+                        while leaf < l {
+                            let pk = sk.ctx.wots_pkgen_1leaf(
+                                sk.sk_seed,
+                                layer_u8,
+                                tree_idx as u64,
+                                leaf as u32,
+                            );
+                            unsafe {
+                                *flat.ptr().add(base + l + leaf) = pk;
+                            }
+                            leaf += 1;
+                        }
                     }
                     unsafe {
                         let slice = core::slice::from_raw_parts_mut(flat.ptr().add(base), stride);

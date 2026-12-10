@@ -1549,9 +1549,12 @@ impl RocmShakeEngine {
             } else if active_layers == 6 {
                 // +top (6L = 3072 leaves): 4.0 GPU layers (2048), 2.0 CPU layers (1024) + FORS
                 4 * 512
-            } else {
+            } else if active_layers == 5 {
                 // +d2 (5L = 2560 leaves): 3.5 GPU layers (1792), 1.5 CPU layers (768) + FORS
                 3 * 512 + 256
+            } else {
+                // +d3 (4L = 2048 leaves): 2.5-3.0 GPU layers (1536), 1.0 CPU layer (512) + FORS
+                3 * 512
             };
             default_gpu_leaves.min(total_active_leaves)
         } else {

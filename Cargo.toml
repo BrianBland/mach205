@@ -1,0 +1,44 @@
+[package]
+name = "mach205"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "High-performance NIST FIPS 205 (SLH-DSA-SHA2-128s/128f) signing and verification with ARMv8 SHA-256 SIMD and Apple Metal GPU acceleration"
+repository = "https://github.com/brianbland/mach205"
+homepage = "https://github.com/brianbland/mach205"
+readme = "README.md"
+keywords = ["slh-dsa", "fips205", "sphincs", "post-quantum", "cryptography"]
+categories = ["cryptography", "algorithms"]
+include = [
+    "Cargo.toml",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "src/**/*.rs",
+    "shaders/slh_sha2.metal",
+    "tests/**/*.rs",
+    "examples/**/*.rs",
+]
+
+[features]
+default = []
+sha2-asm = ["sha2/asm"]
+metal-gpu = ["dep:metal", "dep:objc"]
+
+[dependencies]
+sha2 = { version = "0.10.9", features = ["compress"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = { version = "0.29.0", optional = true }
+objc = { version = "0.2.7", optional = true }
+
+[dev-dependencies]
+fips205 = "0.5.0"
+slh-dsa = "0.2.0"
+rand_core = "0.6.4"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

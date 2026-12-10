@@ -6,8 +6,8 @@ Zero-dependency (default CPU), 100% NIST FIPS 205 conforming **SLH-DSA** (`SHA2-
 - **Sub-millisecond `SLH-DSA-SHA2-128s` signing**: **`0.953 ms` stateless** / **`0.853 ms` +top** / **`0.826 ms` +d2** on Apple M4 Max (Metal GPU + 10 P-cores, **`74×–85×`** vs 1T `slh-dsa 0.2.0`), and **`0.929 ms` pure CPU** (`1.168 ms` stateless) on AMD Zen 5 Strix Halo (**`95×–120×`** vs 1T `slh-dsa 0.2.0`).
 - **Sub-100 µs `SLH-DSA-SHA2-128f` signing**: **`85 µs`** (`d=5`) / **`106 µs`** stateless on Zen 5 AVX-512 (**`50×–62×`** vs `slh-dsa`), **`160 µs`** (`d=5`) / **`203 µs`** stateless on M4 Max CPU (**`17×–22×`** vs `slh-dsa`).
 - **`SLH-DSA-SHAKE-128s/128f` on Metal GPU & AVX-512**: **`2.44 ms` stateless / `1.798 ms` (+d2)** `SHAKE-128s` and **`443 µs` stateless (`232 µs/sig` Batch=16)** `SHAKE-128f` on M4 Max Metal GPU (**`124×–168×`** vs 1T `slh-dsa`, **`19.4×`** vs 14-thread `slh-dsa`); **`3.40 ms` stateless / `3.01 ms` cached pure CPU** on Zen 5 AVX-512 (**`154×–174×`** vs `slh-dsa`).
-- **Distinct-key batch verification (`verify_batch` / `MetalVerifyEngine`)**: **`579,715 sigs/s` (`1.72 µs/sig`)** `SHA2-128s`, **`150,889 sigs/s`** `SHA2-128f`, **`259,791 sigs/s` (`3.85 µs/sig`)** `SHAKE-128s`, **`76,445 sigs/s`** `SHAKE-128f` on Apple M4 Max (**`3.4×–8.0×`** faster than 14-thread `slh-dsa 0.2.0 + sha2/asm` on distinct keys, messages, and signatures).
-- **Formally verified & exhaustively fuzzed**: **28 Lean 4.36 theorems** (0 `sorry`), **4,748 CBMC 6.11 checks** (0 failed) directly on mechanically projected production Metal shaders, **152/152 official NIST ACVP FIPS 205** vectors (`40 keyGen`, `56 sigGen` CPU+GPU, `56 sigVer` CPU+GPU incl. 48 official malformed/negative via `./scripts/run_nist_acvp_full.sh`), **OS-CSPRNG randomized fuzzing** (`tests/fuzz_random.rs`), and **Miri**-audited lock-free `FastPool`.
+- **Distinct-key batch verification (`verify_batch` / `MetalVerifyEngine`)**: **`712,911 sigs/s` (`1.40 µs/sig`, min `1.36 µs`)** `SHA2-128s`, **`163,639 sigs/s`** `SHA2-128f`, **`385,907 sigs/s` (`2.59 µs/sig`)** `SHAKE-128s`, **`111,080 sigs/s` (`9.00 µs/sig`)** `SHAKE-128f` on Apple M4 Max (**`3.6×–11.1×`** faster than 14-thread `slh-dsa 0.2.0 + sha2/asm` on distinct keys, messages, and signatures!).
+- **Formally verified & exhaustively fuzzed**: **28 Lean 4.36 theorems** (0 `sorry`), **4,757 CBMC 6.11 checks** (0 failed) directly on mechanically projected production Metal shaders, **152/152 official NIST ACVP FIPS 205** vectors (`40 keyGen`, `56 sigGen` CPU+GPU, `56 sigVer` CPU+GPU incl. 48 official malformed/negative via `./scripts/run_nist_acvp_full.sh`), **OS-CSPRNG randomized fuzzing** (`tests/fuzz_random.rs`), and **Miri**-audited lock-free `FastPool`.
 
 ---
 
@@ -52,10 +52,10 @@ Head-to-head on the **exact same 14-thread AMP `FastPool`** (`examples/bench_bat
 
 | Variant | `slh-dsa` 14T BatchSign | `mach205` GPU BatchSign (stateless) | **MT Sign Speedup** | `slh-dsa` 14T BatchVerify | `mach205` 14T CPU `verify_batch` | `mach205` `MetalVerifyEngine` (GPU+CPU) | **MT Verify Speedup** |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **`SHA2-128s`** | 8.98 ms/sig (`111`/s) | **0.819 ms/sig** (`1,221`/s; cached **`0.705 ms`**) | **11.0×** (`12.7×`) | 7.13 µs/sig (`140.3k`/s) | 3.54 µs/sig (`282.3k`/s, **2.0×**) | **1.72 µs/sig** (**`579.7k`/s**, min `1.55 µs`) | **4.1×** |
-| **`SHA2-128f`** | 426.9 µs/sig (`2,342`/s) | **166.4 µs/sig** (`6,009`/s, min `149 µs`) | **2.6×** | 22.28 µs/sig (`44.9k`/s) | 11.17 µs/sig (`89.5k`/s, **2.0×**) | **6.63 µs/sig** (**`150.9k`/s**, min `6.57 µs`) | **3.4×** |
-| **`SHAKE-128s`** | 42.46 ms/sig (`24`/s) | **2.185 ms/sig** (`458`/s, min `2.16 ms`) | **19.4×** | 30.63 µs/sig (`32.6k`/s) | 15.34 µs/sig (`65.2k`/s, **2.0×**) | **3.85 µs/sig** (**`259.8k`/s**, min `3.67 µs`) | **8.0×** |
-| **`SHAKE-128f`** | 1.922 ms/sig (`520`/s) | **232 µs/sig** (`4,309`/s) | **8.3×** | 91.69 µs/sig (`10.9k`/s) | 44.33 µs/sig (`22.6k`/s, **2.1×**) | **13.08 µs/sig** (**`76.4k`/s**, min `12.66 µs`) | **7.0×** |
+| **`SHA2-128s`** | 8.98 ms/sig (`111`/s) | **0.819 ms/sig** (`1,221`/s; cached **`0.705 ms`**) | **11.0×** (`12.7×`) | 7.36 µs/sig (`135.9k`/s) | 3.67 µs/sig (`272.6k`/s, **2.0×**) | **1.40 µs/sig** (**`712.9k`/s**, min `1.36 µs`) | **5.2×** |
+| **`SHA2-128f`** | 426.9 µs/sig (`2,342`/s) | **166.4 µs/sig** (`6,009`/s, min `149 µs`) | **2.6×** | 22.29 µs/sig (`44.9k`/s) | 11.42 µs/sig (`87.6k`/s, **2.0×**) | **6.11 µs/sig** (**`163.6k`/s**, min `5.57 µs`) | **3.6×** |
+| **`SHAKE-128s`** | 42.46 ms/sig (`24`/s) | **2.185 ms/sig** (`458`/s, min `2.16 ms`) | **19.4×** | 28.83 µs/sig (`34.7k`/s) | 12.50 µs/sig (`80.0k`/s, **2.3×**) | **2.59 µs/sig** (**`385.9k`/s**, min `2.55 µs`) | **11.1×** |
+| **`SHAKE-128f`** | 1.922 ms/sig (`520`/s) | **232 µs/sig** (`4,309`/s) | **8.3×** | 88.56 µs/sig (`11.3k`/s) | 42.13 µs/sig (`23.7k`/s, **2.1×**) | **9.00 µs/sig** (**`111.1k`/s**, min `8.95 µs`) | **9.8×** |
 
 ---
 
@@ -128,7 +128,7 @@ src/
 ## Formal Verification & Conformance
 
 - **Lean 4 (`proofs/lean4/`)**: **28 kernel-checked theorems**, zero `sorry` (`lake build`).
-- **CBMC (`proofs/cbmc/run_cbmc.sh`)**: **4,748 formal assertions & bounds/overflow checks (0 failed)** directly on mechanically projected production `shaders/slh_sha2.metal` (4,145 checks), `shaders/slh_shake.metal` (465 checks), and `shaders/slh_verify.metal` (138 checks).
+- **CBMC (`proofs/cbmc/run_cbmc.sh`)**: **4,757 formal assertions & bounds/overflow checks (0 failed)** directly on mechanically projected production `shaders/slh_sha2.metal` (4,145 checks), `shaders/slh_shake.metal` (465 checks), and `shaders/slh_verify.metal` (147 checks).
 - **Official NIST ACVP FIPS 205 Corpus**:
   - Embedded offline KATs in `tests/nist_acvp.rs`.
   - Complete **152/152 official `usnistgov/ACVP-Server` Category-1 corpus** (`40 keyGen`, `56 sigGen` CPU+Metal GPU, `56 sigVer` CPU+Metal GPU incl. **48 official malformed/negative signatures**, 0 FP / 0 FN) fetched and verified on demand via `./scripts/run_nist_acvp_full.sh`.

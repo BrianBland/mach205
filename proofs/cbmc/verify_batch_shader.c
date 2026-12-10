@@ -135,9 +135,32 @@ void verify_batch_indexing_bounds(void) {
     }
 }
 
+/* Property 4: Single-dispatch 15-bucket WOTS+ compaction (`packed = (item << 6) | chain`)
+ * is lossless and `bucket_items[nib * bucket_stride + slot]` stays strictly in bounds! */
+void verify_bucket_compaction_bijection(void) {
+    uint b = nondet_u32();
+    __CPROVER_assume(b >= 1u && b <= 4096u);
+    uint item = nondet_u32();
+    __CPROVER_assume(item < b);
+    uint chain = nondet_u32();
+    __CPROVER_assume(chain < 35u);
+    uint nib = nondet_u32();
+    __CPROVER_assume(nib < 15u);
+
+    uint packed = (item << 6u) | chain;
+    assert((packed >> 6u) == item);
+    assert((packed & 63u) == chain);
+
+    uint bucket_stride = b * 35u;
+    uint slot = nondet_u32();
+    __CPROVER_assume(slot < bucket_stride);
+    assert(nib * bucket_stride + slot < 15u * 4096u * 35u);
+}
+
 int main(void) {
     verify_gpu_wots_lengths_exact();
     verify_shake_tl_rate_alignment();
     verify_batch_indexing_bounds();
+    verify_bucket_compaction_bijection();
     return 0;
 }

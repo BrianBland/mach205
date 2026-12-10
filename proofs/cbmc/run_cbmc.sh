@@ -65,6 +65,7 @@ cut = ver_src.find("// PART A:")
 ver_c = ver_src[:cut]
 ver_c = ver_c.replace("#include <metal_stdlib>", "").replace("using namespace metal;", "")
 ver_c = re.sub(r'\bdevice\s+', '', ver_c)
+ver_c = re.sub(r'\bthread\s+', '', ver_c)
 ver_c = re.sub(r'\buint4\(', 'make_uint4(', ver_c)
 ver_c = re.sub(r'\buint\(', '(uint)(', ver_c)
 ver_c = re.sub(r'\bulong\(', '(ulong)(', ver_c)

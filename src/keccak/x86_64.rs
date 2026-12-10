@@ -1,8 +1,8 @@
 #![allow(unsafe_op_in_unsafe_fn)]
-//! Native `x86_64` AVX-512 8-way vertical Keccak-f[1600] backend for FIPS 205
+//! Native `x86_64` AVX-512 8-way vertical `Keccak-f[1600]` backend for FIPS 205
 //! `SLH-DSA-SHAKE-128{s,f}` (runtime-dispatched via `is_x86_feature_detected!("avx512f")`).
 //!
-//! Keeps all 25 lanes across 8 independent Keccak-f[1600] states in 25 of 32 `zmm` registers
+//! Keeps all 25 lanes across 8 independent `Keccak-f[1600]` states in 25 of 32 `zmm` registers
 //! (zero stack spills!), using 1-cycle `vpternlogq(0x96)` for Theta 3-way XOR, in-place
 //! 24-cycle `_mm512_rol_epi64` for Rho+Pi, and 1-cycle `vpternlogq(0xD2)` for Chi!
 
@@ -111,7 +111,7 @@ macro_rules! keccak_8way_r23_trunc {
     }};
 }
 
-/// Zero-spill Theta-merged 8-way vertical AVX-512 Keccak-f[1600] (90 ZMM uops/round).
+/// Zero-spill Theta-merged 8-way vertical AVX-512 `Keccak-f[1600]` (90 ZMM uops/round).
 #[inline]
 #[target_feature(enable = "avx512f")]
 unsafe fn keccak_f1600_8way_avx512(st: &mut [__m512i; 25]) {
@@ -309,7 +309,7 @@ unsafe fn hash_h_8way_perlane_avx512(
     )
 }
 
-/// Specialized 8-way AVX-512 Keccak-f[1600] for single-block `F`/`PRF` (broadcast `pk_seed`/`adrs0..1`).
+/// Specialized 8-way AVX-512 `Keccak-f[1600]` for single-block `F`/`PRF` (broadcast `pk_seed`/`adrs0..1`).
 #[inline]
 #[target_feature(enable = "avx512f")]
 unsafe fn hash_f_8way_avx512(
@@ -335,7 +335,7 @@ unsafe fn hash_f_8way_avx512(
     }
 }
 
-/// Specialized 8-way AVX-512 Keccak-f[1600] for single-block `H` (broadcast `pk_seed`/`adrs0..2`).
+/// Specialized 8-way AVX-512 `Keccak-f[1600]` for single-block `H` (broadcast `pk_seed`/`adrs0..2`).
 #[inline]
 #[target_feature(enable = "avx512f")]
 unsafe fn hash_h_8way_avx512(

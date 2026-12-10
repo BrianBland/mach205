@@ -2,7 +2,7 @@
 //!
 //! - GPU runs 3 kernels in ONE Metal compute encoder (`shake_wots_chains_1d_soa` -> `shake_wots_tl_1d_soa`
 //!   -> `shake_xmss_merkle_tg`), outputting only ~1.1 KB of XMSS roots + auth paths.
-//! - Concurrently, 6 P-cores running 3-way hybrid (`2 NEON sha3 + 1 GPR`) Keccak-f[1600] compute all
+//! - Concurrently, 6 P-cores running 3-way hybrid (`2 NEON sha3 + 1 GPR`) `Keccak-f[1600]` compute all
 //!   FORS trees, sign layer `j = 0`, and precompute WOTS+ chain tables for layers `j = 1..D`.
 //! - Synchronizes via user-space `MTLSharedEvent` spin-poll for microsecond post-GPU assembly.
 

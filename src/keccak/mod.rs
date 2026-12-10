@@ -1,10 +1,10 @@
-//! High-speed Keccak-f[1600] / SHAKE256 backend for NIST FIPS 205 SLH-DSA-SHAKE-128{s,f}.
+//! High-speed `Keccak-f[1600]` / SHAKE256 backend for NIST FIPS 205 SLH-DSA-SHAKE-128{s,f}.
 //!
 //! Architecture-specific implementations live in `aarch64.rs`, `x86_64.rs`, and `portable.rs`.
 //!
 //! - On Apple Silicon / `aarch64` with ARMv8.2-A `sha3` (`EOR3`, `RAX1`, `XAR`, `BCAX`):
 //!   - **3-way hybrid (`2-way sha3 NEON` + `1-way scalar GPR`)** executes 3 independent
-//!     Keccak-f[1600] permutations simultaneously across the separate NEON crypto pipes and
+//!     `Keccak-f[1600]` permutations simultaneously across the separate NEON crypto pipes and
 //!     integer ALU pipes (+21% over pure 2-way NEON!).
 //!   - **2-way zero-spill `sha3` NEON** (31 live vector regs, in-place Pi cycle + row-by-row Chi)
 //!     pairs cleanly with 3-way hybrid so 35 WOTS+ chains (`11 * 3 + 1 * 2 = 35`) have ZERO wasted lanes!
@@ -14,7 +14,7 @@
 /// 16-byte FIPS 205 SHAKE node stored in native little-endian `u64` Keccak lanes (zero swaps!).
 pub type ShakeNode = [u64; 2];
 
-/// Exact FIPS 202 Algorithm 5 (`rc(t)`) computing all 24 Keccak-f[1600] round constants at compile time.
+/// Exact FIPS 202 Algorithm 5 (`rc(t)`) computing all 24 `Keccak-f[1600]` round constants at compile time.
 const fn compute_keccak_rc() -> [u64; 24] {
     let mut rc = [0u64; 24];
     let mut r: u8 = 1;
@@ -73,7 +73,7 @@ pub fn shake_adrs_lanes(
     ]
 }
 
-/// Zero-spill in-place scalar 64-bit Keccak-f[1600].
+/// Zero-spill in-place scalar 64-bit `Keccak-f[1600]`.
 #[inline]
 pub fn keccak_f1600_scalar(st: &mut [u64; 25]) {
     let mut a0 = st[0]; let mut a1 = st[1]; let mut a2 = st[2]; let mut a3 = st[3]; let mut a4 = st[4];

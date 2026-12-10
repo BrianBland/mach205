@@ -1,4 +1,4 @@
-//! Portable 100% safe, auto-vectorizable 8-way SoA Keccak-f[1600] backend.
+//! Portable 100% safe, auto-vectorizable 8-way SoA `Keccak-f[1600]` backend.
 //!
 //! Used automatically on targets without `aarch64`/`x86_64` hardware intrinsics,
 //! or on any platform when the crate is built with `--no-default-features`
@@ -25,7 +25,7 @@ mod impl_portable {
         out
     }
 
-    /// One 8-way Keccak-f[1600] round from `src` into `dst` (distinct buffers guarantee
+    /// One 8-way `Keccak-f[1600]` round from `src` into `dst` (distinct buffers guarantee
     /// non-aliasing so LLVM emits native SIMD without per-round copies).
     #[inline(always)]
     fn keccak_round_8way(src: &[V8; 25], dst: &mut [V8; 25], rc: u64) {
@@ -122,7 +122,7 @@ mod impl_portable {
         }
     }
 
-    /// 8-way SoA Keccak-f[1600] using 2-round ping-pong buffers (zero per-round copies).
+    /// 8-way SoA `Keccak-f[1600]` using 2-round ping-pong buffers (zero per-round copies).
     /// When `TRUNC_R23` is true, Round 23 computes only the 4 lanes needed for the 16-byte
     /// FIPS 205 output (`st[0..2]`).
     #[inline]

@@ -1,6 +1,6 @@
 //! 100% NIST FIPS 205 conforming SLH-DSA-SHAKE-128s & SLH-DSA-SHAKE-128f implementation.
 //!
-//! Uses 3-way hybrid (`2-way ARMv8.2 sha3 NEON` + `1-way scalar GPR`) Keccak-f[1600],
+//! Uses 3-way hybrid (`2-way ARMv8.2 sha3 NEON` + `1-way scalar GPR`) `Keccak-f[1600]`,
 //! in-flight WOTS+ chain capture, zero-allocation stack FORS trees, and optional
 //! multi-layer `CachedHypertreeShake<P>` precomputation.
 
@@ -69,7 +69,7 @@ pub fn wots_lengths_shake(msg: ShakeNode) -> [u8; LEN] {
     lens
 }
 
-/// Reduces `2^height` SHAKE nodes to `(root, auth_path)` using 3-way hybrid Keccak-f[1600].
+/// Reduces `2^height` SHAKE nodes to `(root, auth_path)` using 3-way hybrid `Keccak-f[1600]`.
 pub fn merkle_reduce_shake_with_auth(
     ctx: &ShakeContext,
     adrs02: [u64; 3],
@@ -487,7 +487,7 @@ impl<P: Sha2Cat1Params> ShakeSigningKey<P> {
         out
     }
 
-    /// Single-threaded FIPS 205 SHAKE signing with 3-way hybrid Keccak-f[1600] + in-flight WOTS capture.
+    /// Single-threaded FIPS 205 SHAKE signing with 3-way hybrid `Keccak-f[1600]` + in-flight WOTS capture.
     pub fn sign_single_thread(&self, ctx: &[u8], msg: &[u8], opt_rand: Option<[u8; N]>) -> Vec<u8> {
         let opt = opt_rand.unwrap_or(self.pk_seed);
         let r = prf_msg_shake(&self.sk_prf, &opt, ctx, msg);
@@ -976,7 +976,7 @@ impl<P: Sha2Cat1Params> ShakeSigningKey<P> {
     }
 }
 
-/// Fast zero-allocation FIPS 205 `SLH-DSA-SHAKE-128{s,f}` verifier using 3-way hybrid Keccak-f[1600].
+/// Fast zero-allocation FIPS 205 `SLH-DSA-SHAKE-128{s,f}` verifier using 3-way hybrid `Keccak-f[1600]`.
 pub fn verify_shake<P: Sha2Cat1Params>(
     pk: &[u8; 32],
     ctx_bytes: &[u8],

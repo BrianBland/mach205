@@ -13,6 +13,7 @@ categories = ["cryptography", "algorithms"]
 include = [
     "Cargo.toml",
     "README.md",
+    "BENCHMARKS.md",
     "LICENSE-MIT",
     "LICENSE-APACHE",
     "src/**/*.rs",

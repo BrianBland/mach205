@@ -1,4 +1,4 @@
-//! ARMv8.2-A `sha3` 3-way hybrid (`2 NEON sha3 + 1 scalar GPR`) Keccak-f[1600] backend.
+//! ARMv8.2-A `sha3` 3-way hybrid (`2 NEON sha3 + 1 scalar GPR`) `Keccak-f[1600]` backend.
 
     use super::{KECCAK_RC, ShakeContext, ShakeNode, bytes_to_shake_node, shake_adrs_lanes};
     use crate::params::{ADRS_WOTS_HASH, ADRS_WOTS_PK, ADRS_WOTS_PRF};
@@ -81,7 +81,7 @@
         (arr[0], arr[1])
     }
 
-    /// 31-register zero-spill 2-way ARMv8.2-A `sha3` NEON Keccak-f[1600].
+    /// 31-register zero-spill 2-way ARMv8.2-A `sha3` NEON `Keccak-f[1600]`.
     #[inline]
     #[target_feature(enable = "sha3")]
     pub unsafe fn keccak_f1600_2way(st: &mut [uint64x2_t; 25]) {
@@ -160,7 +160,7 @@
         st[20] = a20; st[21] = a21; st[22] = a22; st[23] = a23; st[24] = a24;
     }
 
-    /// 3-way HYBRID Keccak-f[1600]: 2-way ARMv8.2 `sha3` NEON (v0..v31) + 1-way scalar GPR (x0..x28)
+    /// 3-way HYBRID `Keccak-f[1600]`: 2-way ARMv8.2 `sha3` NEON (v0..v31) + 1-way scalar GPR (x0..x28)
     /// executing simultaneously across Apple Silicon's separate NEON & integer ALU pipes!
     #[inline]
     #[target_feature(enable = "sha3")]
@@ -1424,7 +1424,7 @@
             }
         }
 
-        /// Zero-allocation stack-streaming FORS tree using 3-way hybrid Keccak-f[1600]!
+        /// Zero-allocation stack-streaming FORS tree using 3-way hybrid `Keccak-f[1600]`!
         #[inline(always)]
         pub fn fors_tree_stack(
             &self,

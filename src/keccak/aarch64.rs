@@ -280,8 +280,9 @@
                     }};
                 }
                 let rc = *rc_ptr.add(round);
+                let rc_v = vld1q_dup_u64(rc_ptr.add(round));
                 chi_neon!(a0, a1, a2, a3, a4);
-                a0 = veorq_u64(a0, vdupq_n_u64(rc));
+                a0 = veorq_u64(a0, rc_v);
                 chi_neon!(a5, a6, a7, a8, a9);
                 chi_neon!(a10, a11, a12, a13, a14);
                 chi_neon!(a15, a16, a17, a18, a19);
@@ -336,38 +337,271 @@
             inputs: [ShakeNode; 3],
         ) -> [ShakeNode; 3] {
             unsafe {
-                let z = vdupq_n_u64(0);
-                let mut st = [z; 25];
-                st[0] = vdupq_n_u64(self.pk_seed[0]);
-                st[1] = vdupq_n_u64(self.pk_seed[1]);
-                st[2] = vdupq_n_u64(adrs0);
-                st[3] = vdupq_n_u64(adrs1);
-                st[4] = pack2(adrs2[0], adrs2[1]);
-                st[5] = pack2(
+                let rc_ptr = core::hint::black_box(KECCAK_RC.as_ptr());
+                let pk0_v = vdupq_n_u64(self.pk_seed[0]);
+                let pk1_v = vdupq_n_u64(self.pk_seed[1]);
+                let ad0_v = vdupq_n_u64(adrs0);
+                let ad1_v = vdupq_n_u64(adrs1);
+                let ad2_v = pack2(adrs2[0], adrs2[1]);
+                let ad3_v = pack2(
                     (word6[0].swap_bytes() as u64) | ((word7[0].swap_bytes() as u64) << 32),
                     (word6[1].swap_bytes() as u64) | ((word7[1].swap_bytes() as u64) << 32),
                 );
-                st[6] = pack2(inputs[0][0], inputs[1][0]);
-                st[7] = pack2(inputs[0][1], inputs[1][1]);
-                st[8] = vdupq_n_u64(0x1F);
-                st[16] = vdupq_n_u64(0x8000_0000_0000_0000);
+                let in0_v = pack2(inputs[0][0], inputs[1][0]);
+                let in1_v = pack2(inputs[0][1], inputs[1][1]);
+                let k1f_v = vdupq_n_u64(0x1F);
+                let k80_v = vdupq_n_u64(0x8000_0000_0000_0000);
+                let z = vdupq_n_u64(0);
 
-                let mut sc = [0u64; 25];
-                sc[0] = self.pk_seed[0];
-                sc[1] = self.pk_seed[1];
-                sc[2] = adrs0;
-                sc[3] = adrs1;
-                sc[4] = adrs2[2];
-                sc[5] = (word6[2].swap_bytes() as u64) | ((word7[2].swap_bytes() as u64) << 32);
-                sc[6] = inputs[2][0];
-                sc[7] = inputs[2][1];
-                sc[8] = 0x1F;
-                sc[16] = 0x8000_0000_0000_0000;
+                let sc_ad2 = adrs2[2];
+                let sc_ad3 = (word6[2].swap_bytes() as u64) | ((word7[2].swap_bytes() as u64) << 32);
+                let sc_in0 = inputs[2][0];
+                let sc_in1 = inputs[2][1];
 
-                keccak_f1600_3way_hybrid(&mut st, &mut sc);
-                let (o00, o10) = unpack2(st[0]);
-                let (o01, o11) = unpack2(st[1]);
-                [[o00, o01], [o10, o11], [sc[0], sc[1]]]
+                macro_rules! chi_neon {
+                    ($r0:ident, $r1:ident, $r2:ident, $r3:ident, $r4:ident) => {{
+                        let t0 = bcax($r0, $r2, $r1);
+                        let t1 = bcax($r1, $r3, $r2);
+                        $r2 = bcax($r2, $r4, $r3);
+                        $r3 = bcax($r3, $r0, $r4);
+                        $r4 = bcax($r4, $r1, $r0);
+                        $r0 = t0;
+                        $r1 = t1;
+                    }};
+                }
+                macro_rules! chi_sc {
+                    ($r0:ident, $r1:ident, $r2:ident, $r3:ident, $r4:ident) => {{
+                        let t0 = $r0 ^ ((!$r1) & $r2);
+                        let t1 = $r1 ^ ((!$r2) & $r3);
+                        $r2 ^= (!$r3) & $r4;
+                        $r3 ^= (!$r4) & $r0;
+                        $r4 ^= (!$r0) & $r1;
+                        $r0 = t0;
+                        $r1 = t1;
+                    }};
+                }
+
+                // --- Peeled Round 0 (exploiting 16 zero lanes: a9..15 = 0, a17..24 = 0) ---
+                let c0 = veorq_u64(pk0_v, ad3_v);
+                let c1 = eor3(pk1_v, in0_v, k80_v);
+                let c2 = veorq_u64(ad0_v, in1_v);
+                let c3 = veorq_u64(ad1_v, k1f_v);
+                let c4 = ad2_v;
+                let d0 = rax1(c4, c1);
+                let d1 = rax1(c0, c2);
+                let d2 = rax1(c1, c3);
+                let d3 = rax1(c2, c4);
+                let d4 = rax1(c3, c0);
+
+                let sc0 = self.pk_seed[0] ^ sc_ad3;
+                let sc1 = self.pk_seed[1] ^ sc_in0 ^ 0x8000_0000_0000_0000;
+                let sc2 = adrs0 ^ sc_in1;
+                let sc3 = adrs1 ^ 0x1F;
+                let sc4 = sc_ad2;
+                let sd0 = sc4 ^ sc1.rotate_left(1);
+                let sd1 = sc0 ^ sc2.rotate_left(1);
+                let sd2 = sc1 ^ sc3.rotate_left(1);
+                let sd3 = sc2 ^ sc4.rotate_left(1);
+                let sd4 = sc3 ^ sc0.rotate_left(1);
+
+                let mut a0  = veorq_u64(pk0_v, d0);
+                let mut a1  = xar::<20>(in0_v, d1);
+                let mut a2  = xar::<21>(z, d2);
+                let mut a3  = xar::<43>(z, d3);
+                let mut a4  = xar::<50>(z, d4);
+                let mut a5  = xar::<36>(ad1_v, d3);
+                let mut a6  = xar::<44>(z, d4);
+                let mut a7  = xar::<61>(z, d0);
+                let mut a8  = xar::<19>(k80_v, d1);
+                let mut a9  = xar::<3>(z, d2);
+                let mut a10 = xar::<63>(pk1_v, d1);
+                let mut a11 = xar::<58>(in1_v, d2);
+                let mut a12 = xar::<39>(z, d3);
+                let mut a13 = xar::<56>(z, d4);
+                let mut a14 = xar::<46>(z, d0);
+                let mut a15 = xar::<37>(ad2_v, d4);
+                let mut a16 = xar::<28>(ad3_v, d0);
+                let mut a17 = xar::<54>(z, d1);
+                let mut a18 = xar::<49>(z, d2);
+                let mut a19 = xar::<8>(z, d3);
+                let mut a20 = xar::<2>(ad0_v, d2);
+                let mut a21 = xar::<9>(k1f_v, d3);
+                let mut a22 = xar::<25>(z, d4);
+                let mut a23 = xar::<23>(z, d0);
+                let mut a24 = xar::<62>(z, d1);
+
+                let mut s0  = self.pk_seed[0] ^ sd0;
+                let mut s1  = (sc_in0 ^ sd1).rotate_left(44);
+                let mut s2  = sd2.rotate_left(43);
+                let mut s3  = sd3.rotate_left(21);
+                let mut s4  = sd4.rotate_left(14);
+                let mut s5  = (adrs1 ^ sd3).rotate_left(28);
+                let mut s6  = sd4.rotate_left(20);
+                let mut s7  = sd0.rotate_left(3);
+                let mut s8  = (0x8000_0000_0000_0000u64 ^ sd1).rotate_left(45);
+                let mut s9  = sd2.rotate_left(61);
+                let mut s10 = (self.pk_seed[1] ^ sd1).rotate_left(1);
+                let mut s11 = (sc_in1 ^ sd2).rotate_left(6);
+                let mut s12 = sd3.rotate_left(25);
+                let mut s13 = sd4.rotate_left(8);
+                let mut s14 = sd0.rotate_left(18);
+                let mut s15 = (sc_ad2 ^ sd4).rotate_left(27);
+                let mut s16 = (sc_ad3 ^ sd0).rotate_left(36);
+                let mut s17 = sd1.rotate_left(10);
+                let mut s18 = sd2.rotate_left(15);
+                let mut s19 = sd3.rotate_left(56);
+                let mut s20 = (adrs0 ^ sd2).rotate_left(62);
+                let mut s21 = (0x1Fu64 ^ sd3).rotate_left(55);
+                let mut s22 = sd4.rotate_left(39);
+                let mut s23 = sd0.rotate_left(41);
+                let mut s24 = sd1.rotate_left(2);
+
+                chi_neon!(a0, a1, a2, a3, a4);
+                a0 = veorq_u64(a0, vld1q_dup_u64(rc_ptr));
+                chi_neon!(a5, a6, a7, a8, a9);
+                chi_neon!(a10, a11, a12, a13, a14);
+                chi_neon!(a15, a16, a17, a18, a19);
+                chi_neon!(a20, a21, a22, a23, a24);
+
+                chi_sc!(s0, s1, s2, s3, s4);
+                s0 ^= *rc_ptr;
+                chi_sc!(s5, s6, s7, s8, s9);
+                chi_sc!(s10, s11, s12, s13, s14);
+                chi_sc!(s15, s16, s17, s18, s19);
+                chi_sc!(s20, s21, s22, s23, s24);
+
+                // --- Rounds 1..22 ---
+                for round in 1..23usize {
+                    let c0 = eor3(a0, a5, eor3(a10, a15, a20));
+                    let c1 = eor3(a1, a6, eor3(a11, a16, a21));
+                    let c2 = eor3(a2, a7, eor3(a12, a17, a22));
+                    let c3 = eor3(a3, a8, eor3(a13, a18, a23));
+                    let c4 = eor3(a4, a9, eor3(a14, a19, a24));
+
+                    let sc0 = s0 ^ s5 ^ s10 ^ s15 ^ s20;
+                    let sc1 = s1 ^ s6 ^ s11 ^ s16 ^ s21;
+                    let sc2 = s2 ^ s7 ^ s12 ^ s17 ^ s22;
+                    let sc3 = s3 ^ s8 ^ s13 ^ s18 ^ s23;
+                    let sc4 = s4 ^ s9 ^ s14 ^ s19 ^ s24;
+                    let sd0 = sc4 ^ sc1.rotate_left(1);
+                    let sd1 = sc0 ^ sc2.rotate_left(1);
+                    let sd2 = sc1 ^ sc3.rotate_left(1);
+                    let sd3 = sc2 ^ sc4.rotate_left(1);
+                    let sd4 = sc3 ^ sc0.rotate_left(1);
+
+                    let d0 = rax1(c4, c1);
+                    let d1 = rax1(c0, c2);
+                    let d2 = rax1(c1, c3);
+                    let d3 = rax1(c2, c4);
+                    let d4 = rax1(c3, c0);
+
+                    a0 = veorq_u64(a0, d0);
+                    let t = a1;
+                    a1  = xar::<20>(a6,  d1);
+                    a6  = xar::<44>(a9,  d4);
+                    a9  = xar::<3>(a22,  d2);
+                    a22 = xar::<25>(a14, d4);
+                    a14 = xar::<46>(a20, d0);
+                    a20 = xar::<2>(a2,   d2);
+                    a2  = xar::<21>(a12, d2);
+                    a12 = xar::<39>(a13, d3);
+                    a13 = xar::<56>(a19, d4);
+                    a19 = xar::<8>(a23,  d3);
+                    a23 = xar::<23>(a15, d0);
+                    a15 = xar::<37>(a4,  d4);
+                    a4  = xar::<50>(a24, d4);
+                    a24 = xar::<62>(a21, d1);
+                    a21 = xar::<9>(a8,   d3);
+                    a8  = xar::<19>(a16, d1);
+                    a16 = xar::<28>(a5,  d0);
+                    a5  = xar::<36>(a3,  d3);
+                    a3  = xar::<43>(a18, d3);
+                    a18 = xar::<49>(a17, d2);
+                    a17 = xar::<54>(a11, d1);
+                    a11 = xar::<58>(a7,  d2);
+                    a7  = xar::<61>(a10, d0);
+                    a10 = xar::<63>(t,   d1);
+
+                    s0 ^= sd0;
+                    let stmp = s1;
+                    s1  = (s6  ^ sd1).rotate_left(44);
+                    s6  = (s9  ^ sd4).rotate_left(20);
+                    s9  = (s22 ^ sd2).rotate_left(61);
+                    s22 = (s14 ^ sd4).rotate_left(39);
+                    s14 = (s20 ^ sd0).rotate_left(18);
+                    s20 = (s2  ^ sd2).rotate_left(62);
+                    s2  = (s12 ^ sd2).rotate_left(43);
+                    s12 = (s13 ^ sd3).rotate_left(25);
+                    s13 = (s19 ^ sd4).rotate_left(8);
+                    s19 = (s23 ^ sd3).rotate_left(56);
+                    s23 = (s15 ^ sd0).rotate_left(41);
+                    s15 = (s4  ^ sd4).rotate_left(27);
+                    s4  = (s24 ^ sd4).rotate_left(14);
+                    s24 = (s21 ^ sd1).rotate_left(2);
+                    s21 = (s8  ^ sd3).rotate_left(55);
+                    s8  = (s16 ^ sd1).rotate_left(45);
+                    s16 = (s5  ^ sd0).rotate_left(36);
+                    s5  = (s3  ^ sd3).rotate_left(28);
+                    s3  = (s18 ^ sd3).rotate_left(21);
+                    s18 = (s17 ^ sd2).rotate_left(15);
+                    s17 = (s11 ^ sd1).rotate_left(10);
+                    s11 = (s7  ^ sd2).rotate_left(6);
+                    s7  = (s10 ^ sd0).rotate_left(3);
+                    s10 = (stmp ^ sd1).rotate_left(1);
+
+                    let rc = *rc_ptr.add(round);
+                    let rc_v = vld1q_dup_u64(rc_ptr.add(round));
+                    chi_neon!(a0, a1, a2, a3, a4);
+                    a0 = veorq_u64(a0, rc_v);
+                    chi_neon!(a5, a6, a7, a8, a9);
+                    chi_neon!(a10, a11, a12, a13, a14);
+                    chi_neon!(a15, a16, a17, a18, a19);
+                    chi_neon!(a20, a21, a22, a23, a24);
+
+                    chi_sc!(s0, s1, s2, s3, s4);
+                    s0 ^= rc;
+                    chi_sc!(s5, s6, s7, s8, s9);
+                    chi_sc!(s10, s11, s12, s13, s14);
+                    chi_sc!(s15, s16, s17, s18, s19);
+                    chi_sc!(s20, s21, s22, s23, s24);
+                }
+
+                // --- Truncated Round 23: compute ONLY lanes 0 and 1! ---
+                let c0 = eor3(a0, a5, eor3(a10, a15, a20));
+                let c1 = eor3(a1, a6, eor3(a11, a16, a21));
+                let c2 = eor3(a2, a7, eor3(a12, a17, a22));
+                let c3 = eor3(a3, a8, eor3(a13, a18, a23));
+                let c4 = eor3(a4, a9, eor3(a14, a19, a24));
+                let d0 = rax1(c4, c1);
+                let d1 = rax1(c0, c2);
+                let d2 = rax1(c1, c3);
+                let d3 = rax1(c2, c4);
+                let b0 = veorq_u64(a0, d0);
+                let b1 = xar::<20>(a6, d1);
+                let b2 = xar::<21>(a12, d2);
+                let b3 = xar::<43>(a18, d3);
+                let out0_v = veorq_u64(bcax(b0, b2, b1), vld1q_dup_u64(rc_ptr.add(23)));
+                let out1_v = bcax(b1, b3, b2);
+
+                let sc0 = s0 ^ s5 ^ s10 ^ s15 ^ s20;
+                let sc1 = s1 ^ s6 ^ s11 ^ s16 ^ s21;
+                let sc2 = s2 ^ s7 ^ s12 ^ s17 ^ s22;
+                let sc3 = s3 ^ s8 ^ s13 ^ s18 ^ s23;
+                let sc4 = s4 ^ s9 ^ s14 ^ s19 ^ s24;
+                let sd0 = sc4 ^ sc1.rotate_left(1);
+                let sd1 = sc0 ^ sc2.rotate_left(1);
+                let sd2 = sc1 ^ sc3.rotate_left(1);
+                let sd3 = sc2 ^ sc4.rotate_left(1);
+                let sb0 = s0 ^ sd0;
+                let sb1 = (s6 ^ sd1).rotate_left(44);
+                let sb2 = (s12 ^ sd2).rotate_left(43);
+                let sb3 = (s18 ^ sd3).rotate_left(21);
+                let out0_s = (sb0 ^ ((!sb1) & sb2)) ^ *rc_ptr.add(23);
+                let out1_s = sb1 ^ ((!sb2) & sb3);
+
+                let (o00, o10) = unpack2(out0_v);
+                let (o01, o11) = unpack2(out1_v);
+                [[o00, o01], [o10, o11], [out0_s, out1_s]]
             }
         }
 

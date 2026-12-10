@@ -7,6 +7,7 @@
 
 #[cfg(target_arch = "aarch64")]
 use core::arch::aarch64::*;
+#[cfg(not(target_arch = "aarch64"))]
 use sha2::{Digest, Sha256};
 
 /// Compute the 64 SHA-256 round constants at compile time from cube roots of the first 64 primes.
@@ -129,18 +130,27 @@ pub fn prf_msg(sk_prf: &[u8; 16], opt_rand: &[u8; 16], ctx: &[u8], msg: &[u8]) -
         ipad[i] ^= sk_prf[i];
         opad[i] ^= sk_prf[i];
     }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(opt_rand);
-    inner.update([0u8, ctx.len() as u8]);
-    inner.update(ctx);
-    inner.update(msg);
-    let inner_hash = inner.finalize();
+    let prefix = [0u8, ctx.len() as u8];
+    #[cfg(target_arch = "aarch64")]
+    let full = {
+        let inner_hash = Sha256Midstate::sha256_slices_hw(&[&ipad, opt_rand, &prefix, ctx, msg]);
+        Sha256Midstate::sha256_slices_hw(&[&opad, &inner_hash])
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let full = {
+        let mut inner = Sha256::new();
+        inner.update(ipad);
+        inner.update(opt_rand);
+        inner.update(prefix);
+        inner.update(ctx);
+        inner.update(msg);
+        let inner_hash = inner.finalize();
 
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    let full = outer.finalize();
+        let mut outer = Sha256::new();
+        outer.update(opad);
+        outer.update(inner_hash);
+        outer.finalize()
+    };
     let mut out = [0u8; 16];
     out.copy_from_slice(&full[..16]);
     out
@@ -155,25 +165,37 @@ pub fn h_msg<const M: usize>(
     msg: &[u8],
 ) -> [u8; M] {
     assert!(ctx.len() <= 255, "FIPS 205 context length must be <= 255 bytes");
-    let mut h = Sha256::new();
-    h.update(r);
-    h.update(pk_seed);
-    h.update(pk_root);
-    h.update([0u8, ctx.len() as u8]);
-    h.update(ctx);
-    h.update(msg);
-    let d1 = h.finalize();
+    let prefix = [0u8, ctx.len() as u8];
+    #[cfg(target_arch = "aarch64")]
+    let d1 = Sha256Midstate::sha256_slices_hw(&[r, pk_seed, pk_root, &prefix, ctx, msg]);
+    #[cfg(not(target_arch = "aarch64"))]
+    let d1 = {
+        let mut h = Sha256::new();
+        h.update(r);
+        h.update(pk_seed);
+        h.update(pk_root);
+        h.update(prefix);
+        h.update(ctx);
+        h.update(msg);
+        h.finalize()
+    };
 
     let mut out = [0u8; M];
     let mut off = 0usize;
     let mut ctr = 0u32;
     while off < M {
-        let mut mgf = Sha256::new();
-        mgf.update(r);
-        mgf.update(pk_seed);
-        mgf.update(d1);
-        mgf.update(ctr.to_be_bytes());
-        let block = mgf.finalize();
+        let ctr_be = ctr.to_be_bytes();
+        #[cfg(target_arch = "aarch64")]
+        let block = Sha256Midstate::sha256_slices_hw(&[r, pk_seed, &d1, &ctr_be]);
+        #[cfg(not(target_arch = "aarch64"))]
+        let block = {
+            let mut mgf = Sha256::new();
+            mgf.update(r);
+            mgf.update(pk_seed);
+            mgf.update(d1);
+            mgf.update(ctr_be);
+            mgf.finalize()
+        };
         let take = (M - off).min(32);
         out[off..off + take].copy_from_slice(&block[..take]);
         off += take;

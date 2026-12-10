@@ -1268,35 +1268,147 @@ impl Sha256Midstate {
 
     #[target_feature(enable = "sha2")]
     unsafe fn hash_tl_nodes_neon(&self, adrs_c: [u8; 22], nodes: &[Node]) -> Node {
-        // Max size: 22 + 35*16 = 582 bytes -> 640 bytes (10 blocks)
-        let mut buf = [0u8; 640];
-        buf[..22].copy_from_slice(&adrs_c);
-        let mut pos = 22usize;
-        for node in nodes {
-            buf[pos..pos + 16].copy_from_slice(&node_to_bytes(*node));
-            pos += 16;
-        }
-        let total_bits: u64 = ((64 + pos) as u64) * 8;
-        buf[pos] = 0x80;
-        let blocks = (pos + 1 + 8).div_ceil(64);
-        let end = blocks * 64;
-        buf[end - 8..end].copy_from_slice(&total_bits.to_be_bytes());
-
         let mut abcd = vld1q_u32(self.abcd.as_ptr());
         let mut efgh = vld1q_u32(self.efgh.as_ptr());
-        for b in 0..blocks {
-            let p = buf.as_ptr().add(b * 64);
-            let m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p)));
-            let m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p.add(16))));
-            let m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p.add(32))));
-            let m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p.add(48))));
-            (abcd, efgh) = sha256_compress_1way(abcd, efgh, m0, m1, m2, m3);
+        let mut w = [0u32; 16];
+        w[0] = u32::from_be_bytes([adrs_c[0], adrs_c[1], adrs_c[2], adrs_c[3]]);
+        w[1] = u32::from_be_bytes([adrs_c[4], adrs_c[5], adrs_c[6], adrs_c[7]]);
+        w[2] = u32::from_be_bytes([adrs_c[8], adrs_c[9], adrs_c[10], adrs_c[11]]);
+        w[3] = u32::from_be_bytes([adrs_c[12], adrs_c[13], adrs_c[14], adrs_c[15]]);
+        w[4] = u32::from_be_bytes([adrs_c[16], adrs_c[17], adrs_c[18], adrs_c[19]]);
+        let mut carry = ((adrs_c[20] as u32) << 24) | ((adrs_c[21] as u32) << 16);
+        let mut wi = 5usize;
+
+        macro_rules! push_word {
+            ($val:expr) => {{
+                w[wi] = $val;
+                wi += 1;
+                if wi == 16 {
+                    let m0 = vld1q_u32(w.as_ptr());
+                    let m1 = vld1q_u32(w.as_ptr().add(4));
+                    let m2 = vld1q_u32(w.as_ptr().add(8));
+                    let m3 = vld1q_u32(w.as_ptr().add(12));
+                    (abcd, efgh) = sha256_compress_1way(abcd, efgh, m0, m1, m2, m3);
+                    wi = 0;
+                }
+            }};
         }
+
+        for node in nodes {
+            let n0 = node[0];
+            let n1 = node[1];
+            let n2 = node[2];
+            let n3 = node[3];
+            push_word!(carry | (n0 >> 16));
+            push_word!((n0 << 16) | (n1 >> 16));
+            push_word!((n1 << 16) | (n2 >> 16));
+            push_word!((n2 << 16) | (n3 >> 16));
+            carry = n3 << 16;
+        }
+
+        let total_bits: u64 = ((64 + 22 + nodes.len() * 16) as u64) * 8;
+        push_word!(carry | 0x8000);
+        if wi > 14 {
+            while wi < 16 {
+                w[wi] = 0;
+                wi += 1;
+            }
+            let m0 = vld1q_u32(w.as_ptr());
+            let m1 = vld1q_u32(w.as_ptr().add(4));
+            let m2 = vld1q_u32(w.as_ptr().add(8));
+            let m3 = vld1q_u32(w.as_ptr().add(12));
+            (abcd, efgh) = sha256_compress_1way(abcd, efgh, m0, m1, m2, m3);
+            wi = 0;
+        }
+        while wi < 14 {
+            w[wi] = 0;
+            wi += 1;
+        }
+        w[14] = (total_bits >> 32) as u32;
+        w[15] = total_bits as u32;
+        let m0 = vld1q_u32(w.as_ptr());
+        let m1 = vld1q_u32(w.as_ptr().add(4));
+        let m2 = vld1q_u32(w.as_ptr().add(8));
+        let m3 = vld1q_u32(w.as_ptr().add(12));
+        (abcd, _) = sha256_compress_1way(abcd, efgh, m0, m1, m2, m3);
 
         let mut out = [0u32; 4];
         vst1q_u32(out.as_mut_ptr(), abcd);
         out
     }
+
+    /// One-shot hardware ARMv8 SHA-256 over arbitrary byte slices (accelerates `prf_msg` & `h_msg`
+    /// even when `sha2-asm` feature is not enabled!).
+    #[inline]
+    pub fn sha256_slices_hw(slices: &[&[u8]]) -> [u8; 32] {
+        unsafe { sha256_slices_neon(slices) }
+    }
+}
+
+#[target_feature(enable = "sha2")]
+unsafe fn sha256_slices_neon(slices: &[&[u8]]) -> [u8; 32] {
+    let mut abcd = vld1q_u32(SHA256_IV.as_ptr());
+    let mut efgh = vld1q_u32(SHA256_IV.as_ptr().add(4));
+    let mut blk = [0u8; 64];
+    let mut pos = 0usize;
+    let mut total_bytes = 0u64;
+
+    for &s in slices {
+        total_bytes += s.len() as u64;
+        let mut off = 0usize;
+        if pos > 0 {
+            let take = (64 - pos).min(s.len());
+            blk[pos..pos + take].copy_from_slice(&s[..take]);
+            pos += take;
+            off += take;
+            if pos == 64 {
+                let m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr())));
+                let m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr().add(16))));
+                let m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr().add(32))));
+                let m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr().add(48))));
+                (abcd, efgh) = sha256_compress_1way(abcd, efgh, m0, m1, m2, m3);
+                pos = 0;
+            }
+        }
+        while off + 64 <= s.len() {
+            let p = s.as_ptr().add(off);
+            let m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p)));
+            let m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p.add(16))));
+            let m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p.add(32))));
+            let m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p.add(48))));
+            (abcd, efgh) = sha256_compress_1way(abcd, efgh, m0, m1, m2, m3);
+            off += 64;
+        }
+        let rem = s.len() - off;
+        if rem > 0 {
+            blk[..rem].copy_from_slice(&s[off..]);
+            pos = rem;
+        }
+    }
+
+    blk[pos] = 0x80;
+    pos += 1;
+    if pos > 56 {
+        blk[pos..64].fill(0);
+        let m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr())));
+        let m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr().add(16))));
+        let m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr().add(32))));
+        let m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr().add(48))));
+        (abcd, efgh) = sha256_compress_1way(abcd, efgh, m0, m1, m2, m3);
+        pos = 0;
+    }
+    blk[pos..56].fill(0);
+    blk[56..64].copy_from_slice(&(total_bytes * 8).to_be_bytes());
+    let m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr())));
+    let m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr().add(16))));
+    let m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr().add(32))));
+    let m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blk.as_ptr().add(48))));
+    (abcd, efgh) = sha256_compress_1way(abcd, efgh, m0, m1, m2, m3);
+
+    let mut out = [0u8; 32];
+    vst1q_u8(out.as_mut_ptr(), vrev32q_u8(vreinterpretq_u8_u32(abcd)));
+    vst1q_u8(out.as_mut_ptr().add(16), vrev32q_u8(vreinterpretq_u8_u32(efgh)));
+    out
 }
 
 

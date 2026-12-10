@@ -72,7 +72,7 @@ Hardware: 16c / 32t Zen 5 @ 5.19 GHz, AVX-512 + SHA-NI, 40-CU Radeon 8060S (`gfx
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `fips205 0.5.0` (`+sha2/asm`) | 193.6 ms | 0.58× | 199.4 µs | 0.65× | 9.65 ms | 0.55× | 556.3 µs | 0.65× |
 | **`slh-dsa 0.2.0` (`+sha2/asm`, ref)** | **111.5 ms** | **1.0×** | **130.6 µs** | **1.0×** | **5.30 ms** | **1.0×** | **361.3 µs** | **1.0×** |
-| **`mach205` CPU 1T (AVX-512)** | **14.49 ms** (`14.40` min) | **7.7×** | **29.0 µs** (`28` min) | **4.5×** | **0.818 ms** (`0.809` min) | **6.5×** | **77.0 µs** (`77` min) | **4.7×** |
+| **`mach205` CPU 1T (AVX-512 + 4w SHA-NI)** | **14.49 ms** (`14.40` min) | **7.7×** | **29.0 µs** (`28` min) | **4.5×** | **0.812 ms** (`0.806` min) | **6.5×** | **77.0 µs** (`77` min) | **4.7×** |
 | **`mach205` CPU multi-core (stateless)** | **0.939 ms** (`0.880` min, 28T pinned) | **118.7×** | *(see 2c)* | — | **71 µs** (`69` min, 16T) | **74.6×** | *(see 2c)* | — |
 | **`mach205` CPU multi-core (+cache)** | **0.842 ms** (`top`, 28T) | **132.4×** | *(see 2c)* | — | **66 µs** (`64` min, d=5, 16T) | **80.3×** | *(see 2c)* | — |
 | **`mach205` ROCm GPU + CPU (stateless)** | **0.490 ms** (`0.435` min, 24T) | **227.6×** | *(CPU faster for 1×)* | — | *(CPU faster for 1×)* | — | *(CPU faster for 1×)* | — |
@@ -85,7 +85,7 @@ Hardware: 16c / 32t Zen 5 @ 5.19 GHz, AVX-512 + SHA-NI, 40-CU Radeon 8060S (`gfx
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `fips205 0.5.0` | 1,037.4 ms | 0.51× | 1,389.8 µs | 0.35× | 50.54 ms | 0.50× | 3,888.4 µs | 0.35× |
 | **`slh-dsa 0.2.0` (ref)** | **524.4 ms** | **1.0×** | **488.8 µs** | **1.0×** | **25.29 ms** | **1.0×** | **1,362.7 µs** | **1.0×** |
-| **`mach205` CPU 1T (AVX-512)** | **46.96 ms** (`46.82` min) | **11.2×** | **85.0 µs** (`84` min) | **5.8×** | **2.31 ms** (`2.30` min) | **10.9×** | **211.0 µs** (`210` min) | **6.5×** |
+| **`mach205` CPU 1T (AVX-512 + BMI2)** | **46.96 ms** (`46.82` min) | **11.2×** | **68.0 µs** (`67` min) | **7.2×** | **2.31 ms** (`2.30` min) | **10.9×** | **176.0 µs** (`176` min) | **7.7×** |
 | **`mach205` CPU multi-core (stateless)** | **3.148 ms** (`3.054` min, 28T) | **166.6×** | *(see 2c)* | — | **179 µs** (`171` min, 24T pinned) | **141.3×** | *(see 2c)* | — |
 | **`mach205` CPU multi-core (+cache)** | **2.734 ms** (`2.702` min, top, 28T) | **191.8×** | *(see 2c)* | — | **211 µs** (`207` min, d=5, 16T) | **119.9×** | *(see 2c)* | — |
 | **`mach205` ROCm GPU + CPU (stateless)** | **1.537 ms** (`1.356` min, 24T) | **341.2×** | *(CPU faster for 1×)* | — | **180 µs** (`164` min, 16T) | **140.5×** | *(CPU faster for 1×)* | — |
@@ -114,6 +114,15 @@ Built with `--no-default-features` (zero `unsafe` in `src/{sha2,keccak}/portable
 | **`SHA2-128f`** | **5.08 ms** (`5.04` min) | `6.8×` vs pure-Rust `fips205` (`0.69×` vs hw-SHA2 `slh-dsa`) | **0.588 ms** (`0.572` min, 10T) | **0.482 ms** (`0.467` min, d=5) | **364 µs** | **28.6k/s** (`35.01 µs/sig`) |
 | **`SHAKE-128s`** | **151.7–161.7 ms** | `1.9×–2.0×` vs `slh-dsa`, `2.0×–2.2×` vs OpenSSL `sha3` asm | **15.42–16.04 ms** (14T) | **13.86–14.93 ms** (top) | **169–175 µs** | **56.7k/s** (`17.65 µs/sig`, **`1.65×`** vs 14T `slh-dsa`) |
 | **`SHAKE-128f`** | **7.33–7.44 ms** | `1.9×–2.0×` vs `slh-dsa`, `2.1×–2.2×` vs OpenSSL `sha3` asm | **0.996–1.05 ms** (10T) | **0.722–0.946 ms** (d=5) | **459–476 µs** | **19.8k/s** (`50.54 µs/sig`, **`1.61×`** vs 14T `slh-dsa`) |
+
+Measured on AMD Strix Halo Zen 5 (`--no-default-features`, default `x86-64` target without `-C target-cpu=native`, `powersave` governor):
+
+| Variant | Sign 1T | Sign Multi-Core (stateless) | Sign Multi-Core (+cache) | Verify 1T | 32T Batch Verify |
+|---|---:|---:|---:|---:|---:|
+| **`SHA2-128s`** | **147.7 ms** | **9.75 ms** (`9.22` min, 28T) | **8.56 ms** (`8.09` min, top) | **181 µs** | **98.8k/s** (`10.12 µs/sig`) |
+| **`SHA2-128f`** | **7.58 ms** | **0.586 ms** (`0.556` min, 16T) | **0.485 ms** (`0.467` min, d=5) | **495 µs** | **34.4k/s** (`29.05 µs/sig`) |
+| **`SHAKE-128s`** | **333.2 ms** | **25.37 ms** (`24.89` min, 28T) | **22.20 ms** (`21.66` min, top) | **356 µs** | **38.0k/s** (`26.29 µs/sig`, **`1.5×`** vs 32T `slh-dsa`) |
+| **`SHAKE-128f`** | **15.93 ms** | **1.542 ms** (`1.490` min, 16T) | **1.532 ms** (`1.426` min, d=5) | **968 µs** | **13.5k/s** (`74.32 µs/sig`, **`1.5×`** vs 32T `slh-dsa`) |
 
 ---
 

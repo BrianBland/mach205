@@ -148,6 +148,19 @@ pub fn keccak_f1600_scalar(st: &mut [u64; 25]) {
     st[20] = a20; st[21] = a21; st[22] = a22; st[23] = a23; st[24] = a24;
 }
 
+/// Single-state `Keccak-f[1600]` dispatching to 2-round ping-pong `bmi1 + bmi2` on `x86_64`.
+#[inline(always)]
+pub(crate) fn keccak_f1600_fast(st: &mut [u64; 25]) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    {
+        if std::is_x86_feature_detected!("bmi1") && std::is_x86_feature_detected!("bmi2") {
+            unsafe { x86_64::keccak_f1600_1way_bmi(st) };
+            return;
+        }
+    }
+    keccak_f1600_scalar(st);
+}
+
 /// Streaming SHAKE256 XOF over arbitrary input slices (`out.len() <= 136`).
 pub fn shake256_xof(parts: &[&[u8]], out: &mut [u8]) {
     let mut st = [0u64; 25];
@@ -165,7 +178,7 @@ pub fn shake256_xof(parts: &[&[u8]], out: &mut [u8]) {
                 for i in 0..17 {
                     st[i] ^= u64::from_le_bytes(block[i * 8..i * 8 + 8].try_into().unwrap());
                 }
-                keccak_f1600_scalar(&mut st);
+                keccak_f1600_fast(&mut st);
                 pos = 0;
             }
         }
@@ -177,7 +190,7 @@ pub fn shake256_xof(parts: &[&[u8]], out: &mut [u8]) {
     for i in 0..17 {
         st[i] ^= u64::from_le_bytes(block[i * 8..i * 8 + 8].try_into().unwrap());
     }
-    keccak_f1600_scalar(&mut st);
+    keccak_f1600_fast(&mut st);
 
     let mut squeezed = [0u8; 136];
     for i in 0..17 {
@@ -187,7 +200,7 @@ pub fn shake256_xof(parts: &[&[u8]], out: &mut [u8]) {
     while rem.len() > 136 {
         rem[..136].copy_from_slice(&squeezed);
         rem = &mut rem[136..];
-        keccak_f1600_scalar(&mut st);
+        keccak_f1600_fast(&mut st);
         for i in 0..17 {
             squeezed[i * 8..i * 8 + 8].copy_from_slice(&st[i].to_le_bytes());
         }
@@ -222,7 +235,7 @@ impl ShakeContext {
         st[7] = input[1];
         st[8] = 0x1F;
         st[16] = 0x8000_0000_0000_0000;
-        keccak_f1600_scalar(&mut st);
+        keccak_f1600_fast(&mut st);
         [st[0], st[1]]
     }
 
@@ -248,7 +261,7 @@ impl ShakeContext {
         st[9] = right[1];
         st[10] = 0x1F;
         st[16] = 0x8000_0000_0000_0000;
-        keccak_f1600_scalar(&mut st);
+        keccak_f1600_fast(&mut st);
         [st[0], st[1]]
     }
 
@@ -270,7 +283,7 @@ impl ShakeContext {
                 st[lane] ^= w;
                 lane += 1;
                 if lane == 17 {
-                    keccak_f1600_scalar(&mut st);
+                    keccak_f1600_fast(&mut st);
                     lane = 0;
                 }
             }
@@ -279,7 +292,7 @@ impl ShakeContext {
         // `lane == 0` here, so we properly absorb a final padding block (`st[0] ^= 0x1F; st[16] ^= 0x80<<56`)!
         st[lane] ^= 0x1F;
         st[16] ^= 0x8000_0000_0000_0000;
-        keccak_f1600_scalar(&mut st);
+        keccak_f1600_fast(&mut st);
         [st[0], st[1]]
     }
 }

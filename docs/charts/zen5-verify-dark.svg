@@ -40,18 +40,18 @@
   <rect x="196.3" y="219.1" width="21.3" height="106.9" rx="2.5" fill="#6b7280"/>
   <rect x="220.7" y="203.1" width="21.3" height="122.9" rx="2.5" fill="#fbbf24"/>
   <text x="207.0" y="344" text-anchor="middle" class="lblb">SHA2-128f</text>
-  <rect x="266.0" y="272.5" width="21.3" height="53.5" rx="2.5" fill="#60a5fa"/>
+  <rect x="266.0" y="280.8" width="21.3" height="45.2" rx="2.5" fill="#60a5fa"/>
   <rect x="290.3" y="207.9" width="21.3" height="118.1" rx="2.5" fill="#6b7280"/>
   <rect x="314.7" y="169.3" width="21.3" height="156.7" rx="2.5" fill="#fbbf24"/>
   <text x="301.0" y="344" text-anchor="middle" class="lblb">SHAKE-128s</text>
-  <rect x="360.0" y="238.9" width="21.3" height="87.1" rx="2.5" fill="#60a5fa"/>
+  <rect x="360.0" y="245.7" width="21.3" height="80.3" rx="2.5" fill="#60a5fa"/>
   <rect x="384.3" y="170.0" width="21.3" height="156.0" rx="2.5" fill="#6b7280"/>
   <rect x="408.7" y="131.3" width="21.3" height="194.7" rx="2.5" fill="#fbbf24"/>
   <text x="395.0" y="344" text-anchor="middle" class="lblb">SHAKE-128f</text>
   <text x="88.7" y="307.3" text-anchor="middle" class="val">29</text>
   <text x="182.7" y="271.2" text-anchor="middle" class="val">77</text>
-  <text x="276.7" y="267.5" text-anchor="middle" class="val">85</text>
-  <text x="370.7" y="233.9" text-anchor="middle" class="val">211</text>
+  <text x="276.7" y="275.8" text-anchor="middle" class="val">68</text>
+  <text x="370.7" y="240.7" text-anchor="middle" class="val">176</text>
   <text x="472" y="82" class="pt">Distinct-Key Batch Verify (k sigs/s, higher is better)</text>
   <rect x="472.0" y="94" width="9" height="9" rx="2" fill="#60a5fa"/>
   <text x="485.0" y="102" class="leg">mach205 ROCm GPU</text>

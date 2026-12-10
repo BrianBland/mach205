@@ -101,119 +101,254 @@ unsafe fn sha256_compress_shani(state: &mut [u32; 8], w: &[u32; 16]) {
     }
 }
 
-/// 16-way vertical AVX-512 SHA-256 compression (`__m512i` = 16 independent 32-bit lanes).
-/// Uses `vpternlogd` (`0xCA` = Ch, `0xE8` = Maj, `0x96` = XOR3) and 1-cycle `vprord`!
+/// 4-stream interleaved SHA-NI compression using AVX-512VL's 32 EVEX XMM registers (`xmm0..xmm31`)
+/// to saturate Zen 5's dual SHA-NI pipes without stack spills.
 #[inline]
-#[target_feature(enable = "avx512f")]
-unsafe fn sha256_16way_avx512(init: &[u32; 8], w_in: &[__m512i; 16]) -> [__m512i; 4] {
+#[target_feature(enable = "sha", enable = "avx512vl", enable = "avx512f", enable = "sse4.1", enable = "ssse3")]
+unsafe fn sha256_compress_4way_shani(init: &[u32; 8], w: &[[u32; 16]; 4]) -> [Node; 4] {
     unsafe {
-        let mut a = _mm512_set1_epi32(init[0] as i32);
-        let mut b = _mm512_set1_epi32(init[1] as i32);
-        let mut c = _mm512_set1_epi32(init[2] as i32);
-        let mut d = _mm512_set1_epi32(init[3] as i32);
-        let mut e = _mm512_set1_epi32(init[4] as i32);
-        let mut f = _mm512_set1_epi32(init[5] as i32);
-        let mut g = _mm512_set1_epi32(init[6] as i32);
-        let mut h = _mm512_set1_epi32(init[7] as i32);
+        let abef_save = _mm_set_epi32(
+            init[0] as i32,
+            init[1] as i32,
+            init[4] as i32,
+            init[5] as i32,
+        );
+        let cdgh_save = _mm_set_epi32(
+            init[2] as i32,
+            init[3] as i32,
+            init[6] as i32,
+            init[7] as i32,
+        );
 
-        let mut w = *w_in;
+        let mut s0_0 = abef_save;
+        let mut s1_0 = cdgh_save;
+        let mut s0_1 = abef_save;
+        let mut s1_1 = cdgh_save;
+        let mut s0_2 = abef_save;
+        let mut s1_2 = cdgh_save;
+        let mut s0_3 = abef_save;
+        let mut s1_3 = cdgh_save;
+
+        let mut m0_0 = _mm_loadu_si128(w[0].as_ptr() as *const __m128i);
+        let mut m1_0 = _mm_loadu_si128(w[0].as_ptr().add(4) as *const __m128i);
+        let mut m2_0 = _mm_loadu_si128(w[0].as_ptr().add(8) as *const __m128i);
+        let mut m3_0 = _mm_loadu_si128(w[0].as_ptr().add(12) as *const __m128i);
+
+        let mut m0_1 = _mm_loadu_si128(w[1].as_ptr() as *const __m128i);
+        let mut m1_1 = _mm_loadu_si128(w[1].as_ptr().add(4) as *const __m128i);
+        let mut m2_1 = _mm_loadu_si128(w[1].as_ptr().add(8) as *const __m128i);
+        let mut m3_1 = _mm_loadu_si128(w[1].as_ptr().add(12) as *const __m128i);
+
+        let mut m0_2 = _mm_loadu_si128(w[2].as_ptr() as *const __m128i);
+        let mut m1_2 = _mm_loadu_si128(w[2].as_ptr().add(4) as *const __m128i);
+        let mut m2_2 = _mm_loadu_si128(w[2].as_ptr().add(8) as *const __m128i);
+        let mut m3_2 = _mm_loadu_si128(w[2].as_ptr().add(12) as *const __m128i);
+
+        let mut m0_3 = _mm_loadu_si128(w[3].as_ptr() as *const __m128i);
+        let mut m1_3 = _mm_loadu_si128(w[3].as_ptr().add(4) as *const __m128i);
+        let mut m2_3 = _mm_loadu_si128(w[3].as_ptr().add(8) as *const __m128i);
+        let mut m3_3 = _mm_loadu_si128(w[3].as_ptr().add(12) as *const __m128i);
+
         let k_ptr = SHA256_K.as_ptr();
 
-        macro_rules! rnd16 {
-            ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $wi:expr, $ki:expr) => {{
-                let s1 = _mm512_ternarylogic_epi32(
-                    _mm512_ror_epi32($e, 6),
-                    _mm512_ror_epi32($e, 11),
-                    _mm512_ror_epi32($e, 25),
-                    0x96,
-                );
-                let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
-                let t1 = _mm512_add_epi32(
-                    _mm512_add_epi32($h, s1),
-                    _mm512_add_epi32(ch, _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32))),
-                );
-                let s0 = _mm512_ternarylogic_epi32(
-                    _mm512_ror_epi32($a, 2),
-                    _mm512_ror_epi32($a, 13),
-                    _mm512_ror_epi32($a, 22),
-                    0x96,
-                );
-                let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
-                $d = _mm512_add_epi32($d, t1);
-                $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+        macro_rules! rnd4_sched_x4 {
+            ($i:expr,
+             $a0:ident,$a1:ident,$a2:ident,$a3:ident,
+             $b0:ident,$b1:ident,$b2:ident,$b3:ident,
+             $c0:ident,$c1:ident,$c2:ident,$c3:ident,
+             $d0:ident,$d1:ident,$d2:ident,$d3:ident) => {{
+                let kv = _mm_loadu_si128(k_ptr.add($i) as *const __m128i);
+
+                let ma = _mm_add_epi32($a0, kv);
+                let mb = _mm_add_epi32($b0, kv);
+                let mc = _mm_add_epi32($c0, kv);
+                let md = _mm_add_epi32($d0, kv);
+
+                s1_0 = _mm_sha256rnds2_epu32(s1_0, s0_0, ma);
+                s1_1 = _mm_sha256rnds2_epu32(s1_1, s0_1, mb);
+                s1_2 = _mm_sha256rnds2_epu32(s1_2, s0_2, mc);
+                s1_3 = _mm_sha256rnds2_epu32(s1_3, s0_3, md);
+
+                let ma_hi = _mm_shuffle_epi32(ma, 0x0E);
+                let mb_hi = _mm_shuffle_epi32(mb, 0x0E);
+                let mc_hi = _mm_shuffle_epi32(mc, 0x0E);
+                let md_hi = _mm_shuffle_epi32(md, 0x0E);
+
+                s0_0 = _mm_sha256rnds2_epu32(s0_0, s1_0, ma_hi);
+                s0_1 = _mm_sha256rnds2_epu32(s0_1, s1_1, mb_hi);
+                s0_2 = _mm_sha256rnds2_epu32(s0_2, s1_2, mc_hi);
+                s0_3 = _mm_sha256rnds2_epu32(s0_3, s1_3, md_hi);
+
+                $a0 = _mm_sha256msg1_epu32($a0, $a1);
+                $b0 = _mm_sha256msg1_epu32($b0, $b1);
+                $c0 = _mm_sha256msg1_epu32($c0, $c1);
+                $d0 = _mm_sha256msg1_epu32($d0, $d1);
+
+                $a0 = _mm_add_epi32($a0, _mm_alignr_epi8($a3, $a2, 4));
+                $b0 = _mm_add_epi32($b0, _mm_alignr_epi8($b3, $b2, 4));
+                $c0 = _mm_add_epi32($c0, _mm_alignr_epi8($c3, $c2, 4));
+                $d0 = _mm_add_epi32($d0, _mm_alignr_epi8($d3, $d2, 4));
+
+                $a0 = _mm_sha256msg2_epu32($a0, $a3);
+                $b0 = _mm_sha256msg2_epu32($b0, $b3);
+                $c0 = _mm_sha256msg2_epu32($c0, $c3);
+                $d0 = _mm_sha256msg2_epu32($d0, $d3);
             }};
         }
 
-        macro_rules! sch16 {
-            ($i0:expr, $i1:expr, $i9:expr, $i14:expr) => {{
-                let x1 = w[$i1];
-                let s0 = _mm512_ternarylogic_epi32(
-                    _mm512_ror_epi32(x1, 7),
-                    _mm512_ror_epi32(x1, 18),
-                    _mm512_srli_epi32(x1, 3),
-                    0x96,
-                );
-                let x14 = w[$i14];
-                let s1 = _mm512_ternarylogic_epi32(
-                    _mm512_ror_epi32(x14, 17),
-                    _mm512_ror_epi32(x14, 19),
-                    _mm512_srli_epi32(x14, 10),
-                    0x96,
-                );
-                w[$i0] = _mm512_add_epi32(_mm512_add_epi32(w[$i0], s0), _mm512_add_epi32(w[$i9], s1));
-                w[$i0]
+        macro_rules! rnd4_nosched_x4 {
+            ($i:expr, $a0:ident, $b0:ident, $c0:ident, $d0:ident) => {{
+                let kv = _mm_loadu_si128(k_ptr.add($i) as *const __m128i);
+                let ma = _mm_add_epi32($a0, kv);
+                let mb = _mm_add_epi32($b0, kv);
+                let mc = _mm_add_epi32($c0, kv);
+                let md = _mm_add_epi32($d0, kv);
+
+                s1_0 = _mm_sha256rnds2_epu32(s1_0, s0_0, ma);
+                s1_1 = _mm_sha256rnds2_epu32(s1_1, s0_1, mb);
+                s1_2 = _mm_sha256rnds2_epu32(s1_2, s0_2, mc);
+                s1_3 = _mm_sha256rnds2_epu32(s1_3, s0_3, md);
+
+                let ma_hi = _mm_shuffle_epi32(ma, 0x0E);
+                let mb_hi = _mm_shuffle_epi32(mb, 0x0E);
+                let mc_hi = _mm_shuffle_epi32(mc, 0x0E);
+                let md_hi = _mm_shuffle_epi32(md, 0x0E);
+
+                s0_0 = _mm_sha256rnds2_epu32(s0_0, s1_0, ma_hi);
+                s0_1 = _mm_sha256rnds2_epu32(s0_1, s1_1, mb_hi);
+                s0_2 = _mm_sha256rnds2_epu32(s0_2, s1_2, mc_hi);
+                s0_3 = _mm_sha256rnds2_epu32(s0_3, s1_3, md_hi);
             }};
         }
 
-        rnd16!(a, b, c, d, e, f, g, h, w[0], 0);
-        rnd16!(h, a, b, c, d, e, f, g, w[1], 1);
-        rnd16!(g, h, a, b, c, d, e, f, w[2], 2);
-        rnd16!(f, g, h, a, b, c, d, e, w[3], 3);
-        rnd16!(e, f, g, h, a, b, c, d, w[4], 4);
-        rnd16!(d, e, f, g, h, a, b, c, w[5], 5);
-        rnd16!(c, d, e, f, g, h, a, b, w[6], 6);
-        rnd16!(b, c, d, e, f, g, h, a, w[7], 7);
-        rnd16!(a, b, c, d, e, f, g, h, w[8], 8);
-        rnd16!(h, a, b, c, d, e, f, g, w[9], 9);
-        rnd16!(g, h, a, b, c, d, e, f, w[10], 10);
-        rnd16!(f, g, h, a, b, c, d, e, w[11], 11);
-        rnd16!(e, f, g, h, a, b, c, d, w[12], 12);
-        rnd16!(d, e, f, g, h, a, b, c, w[13], 13);
-        rnd16!(c, d, e, f, g, h, a, b, w[14], 14);
-        rnd16!(b, c, d, e, f, g, h, a, w[15], 15);
+        rnd4_sched_x4!(0,  m0_0,m1_0,m2_0,m3_0, m0_1,m1_1,m2_1,m3_1, m0_2,m1_2,m2_2,m3_2, m0_3,m1_3,m2_3,m3_3);
+        rnd4_sched_x4!(4,  m1_0,m2_0,m3_0,m0_0, m1_1,m2_1,m3_1,m0_1, m1_2,m2_2,m3_2,m0_2, m1_3,m2_3,m3_3,m0_3);
+        rnd4_sched_x4!(8,  m2_0,m3_0,m0_0,m1_0, m2_1,m3_1,m0_1,m1_1, m2_2,m3_2,m0_2,m1_2, m2_3,m3_3,m0_3,m1_3);
+        rnd4_sched_x4!(12, m3_0,m0_0,m1_0,m2_0, m3_1,m0_1,m1_1,m2_1, m3_2,m0_2,m1_2,m2_2, m3_3,m0_3,m1_3,m2_3);
 
-        macro_rules! block16_avx512 {
-            ($base:expr) => {
-                rnd16!(a, b, c, d, e, f, g, h, sch16!(0, 1, 9, 14), $base + 0);
-                rnd16!(h, a, b, c, d, e, f, g, sch16!(1, 2, 10, 15), $base + 1);
-                rnd16!(g, h, a, b, c, d, e, f, sch16!(2, 3, 11, 0), $base + 2);
-                rnd16!(f, g, h, a, b, c, d, e, sch16!(3, 4, 12, 1), $base + 3);
-                rnd16!(e, f, g, h, a, b, c, d, sch16!(4, 5, 13, 2), $base + 4);
-                rnd16!(d, e, f, g, h, a, b, c, sch16!(5, 6, 14, 3), $base + 5);
-                rnd16!(c, d, e, f, g, h, a, b, sch16!(6, 7, 15, 4), $base + 6);
-                rnd16!(b, c, d, e, f, g, h, a, sch16!(7, 8, 0, 5), $base + 7);
-                rnd16!(a, b, c, d, e, f, g, h, sch16!(8, 9, 1, 6), $base + 8);
-                rnd16!(h, a, b, c, d, e, f, g, sch16!(9, 10, 2, 7), $base + 9);
-                rnd16!(g, h, a, b, c, d, e, f, sch16!(10, 11, 3, 8), $base + 10);
-                rnd16!(f, g, h, a, b, c, d, e, sch16!(11, 12, 4, 9), $base + 11);
-                rnd16!(e, f, g, h, a, b, c, d, sch16!(12, 13, 5, 10), $base + 12);
-                rnd16!(d, e, f, g, h, a, b, c, sch16!(13, 14, 6, 11), $base + 13);
-                rnd16!(c, d, e, f, g, h, a, b, sch16!(14, 15, 7, 12), $base + 14);
-                rnd16!(b, c, d, e, f, g, h, a, sch16!(15, 0, 8, 13), $base + 15);
-            };
+        rnd4_sched_x4!(16, m0_0,m1_0,m2_0,m3_0, m0_1,m1_1,m2_1,m3_1, m0_2,m1_2,m2_2,m3_2, m0_3,m1_3,m2_3,m3_3);
+        rnd4_sched_x4!(20, m1_0,m2_0,m3_0,m0_0, m1_1,m2_1,m3_1,m0_1, m1_2,m2_2,m3_2,m0_2, m1_3,m2_3,m3_3,m0_3);
+        rnd4_sched_x4!(24, m2_0,m3_0,m0_0,m1_0, m2_1,m3_1,m0_1,m1_1, m2_2,m3_2,m0_2,m1_2, m2_3,m3_3,m0_3,m1_3);
+        rnd4_sched_x4!(28, m3_0,m0_0,m1_0,m2_0, m3_1,m0_1,m1_1,m2_1, m3_2,m0_2,m1_2,m2_2, m3_3,m0_3,m1_3,m2_3);
+
+        rnd4_sched_x4!(32, m0_0,m1_0,m2_0,m3_0, m0_1,m1_1,m2_1,m3_1, m0_2,m1_2,m2_2,m3_2, m0_3,m1_3,m2_3,m3_3);
+        rnd4_sched_x4!(36, m1_0,m2_0,m3_0,m0_0, m1_1,m2_1,m3_1,m0_1, m1_2,m2_2,m3_2,m0_2, m1_3,m2_3,m3_3,m0_3);
+        rnd4_sched_x4!(40, m2_0,m3_0,m0_0,m1_0, m2_1,m3_1,m0_1,m1_1, m2_2,m3_2,m0_2,m1_2, m2_3,m3_3,m0_3,m1_3);
+        rnd4_sched_x4!(44, m3_0,m0_0,m1_0,m2_0, m3_1,m0_1,m1_1,m2_1, m3_2,m0_2,m1_2,m2_2, m3_3,m0_3,m1_3,m2_3);
+
+        rnd4_nosched_x4!(48, m0_0, m0_1, m0_2, m0_3);
+        rnd4_nosched_x4!(52, m1_0, m1_1, m1_2, m1_3);
+        rnd4_nosched_x4!(56, m2_0, m2_1, m2_2, m2_3);
+        rnd4_nosched_x4!(60, m3_0, m3_1, m3_2, m3_3);
+
+        #[inline(always)]
+        unsafe fn extract_abcd(s0: __m128i, s1: __m128i, abef: __m128i, cdgh: __m128i) -> Node {
+            let a = _mm_add_epi32(s0, abef);
+            let c = _mm_add_epi32(s1, cdgh);
+            let mut o0 = [0u32; 4];
+            let mut o1 = [0u32; 4];
+            _mm_storeu_si128(o0.as_mut_ptr() as *mut __m128i, a);
+            _mm_storeu_si128(o1.as_mut_ptr() as *mut __m128i, c);
+            [o0[3], o0[2], o1[3], o1[2]]
         }
-
-        block16_avx512!(16);
-        block16_avx512!(32);
-        block16_avx512!(48);
-        let _ = (e, f, g, h);
 
         [
-            _mm512_add_epi32(a, _mm512_set1_epi32(init[0] as i32)),
-            _mm512_add_epi32(b, _mm512_set1_epi32(init[1] as i32)),
-            _mm512_add_epi32(c, _mm512_set1_epi32(init[2] as i32)),
-            _mm512_add_epi32(d, _mm512_set1_epi32(init[3] as i32)),
+            extract_abcd(s0_0, s1_0, abef_save, cdgh_save),
+            extract_abcd(s0_1, s1_1, abef_save, cdgh_save),
+            extract_abcd(s0_2, s1_2, abef_save, cdgh_save),
+            extract_abcd(s0_3, s1_3, abef_save, cdgh_save),
         ]
+    }
+}
+
+/// Scalar `RoundsPrefix` helper: advances SHA-256 rounds `0..4` once in scalar over uniform
+/// ADRS words `w0..w3` and returns `[a, b, c, d, e, f, g, h]` ready to broadcast at Round 4.
+#[inline(always)]
+fn sha256_rounds_prefix_r4(init: &[u32; 8], w0: u32, w1: u32, w2: u32, w3: u32) -> [u32; 8] {
+    #[inline(always)]
+    fn step(s: &mut [u32; 8], w: u32, k: u32) {
+        let s1 = s[4].rotate_right(6) ^ s[4].rotate_right(11) ^ s[4].rotate_right(25);
+        let ch = (s[4] & s[5]) ^ ((!s[4]) & s[6]);
+        let t1 = s[7]
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(k)
+            .wrapping_add(w);
+        let s0 = s[0].rotate_right(2) ^ s[0].rotate_right(13) ^ s[0].rotate_right(22);
+        let maj = (s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]);
+        let t2 = s0.wrapping_add(maj);
+        s[7] = s[6];
+        s[6] = s[5];
+        s[5] = s[4];
+        s[4] = s[3].wrapping_add(t1);
+        s[3] = s[2];
+        s[2] = s[1];
+        s[1] = s[0];
+        s[0] = t1.wrapping_add(t2);
+    }
+    let mut s = *init;
+    step(&mut s, w0, SHA256_K[0]);
+    step(&mut s, w1, SHA256_K[1]);
+    step(&mut s, w2, SHA256_K[2]);
+    step(&mut s, w3, SHA256_K[3]);
+    s
+}
+
+/// Scalar `RoundsPrefix` helper for `Avx512HoistR5` when `m0[0..4]` and `word6` are uniform across
+/// all 16 lanes (e.g., FORS leaf generation where `word6 == 0` and `word7 < 65536`).
+#[inline]
+#[target_feature(enable = "avx512f")]
+unsafe fn precompute_r5_scalar_avx512(
+    init: &[u32; 8],
+    m0: [u32; 4],
+    word6: u32,
+) -> Avx512HoistR5 {
+    #[inline(always)]
+    fn sig0_u32(x: u32) -> u32 {
+        x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3)
+    }
+    let w0 = m0[0];
+    let w1 = m0[1];
+    let w2 = m0[2];
+    let w3 = m0[3] | (word6 >> 16);
+    let w4 = word6 << 16;
+
+    let mut s = sha256_rounds_prefix_r4(init, w0, w1, w2, w3);
+    // Round 4 in scalar over w4
+    let s1 = s[4].rotate_right(6) ^ s[4].rotate_right(11) ^ s[4].rotate_right(25);
+    let ch = (s[4] & s[5]) ^ ((!s[4]) & s[6]);
+    let t1 = s[7]
+        .wrapping_add(s1)
+        .wrapping_add(ch)
+        .wrapping_add(SHA256_K[4])
+        .wrapping_add(w4);
+    let s0 = s[0].rotate_right(2) ^ s[0].rotate_right(13) ^ s[0].rotate_right(22);
+    let maj = (s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]);
+    let t2 = s0.wrapping_add(maj);
+    s[7] = s[6];
+    s[6] = s[5];
+    s[5] = s[4];
+    s[4] = s[3].wrapping_add(t1);
+    s[3] = s[2];
+    s[2] = s[1];
+    s[1] = s[0];
+    s[0] = t1.wrapping_add(t2);
+
+    let s1_816 = 816u32.rotate_right(17) ^ 816u32.rotate_right(19);
+    Avx512HoistR5 {
+        a: _mm512_set1_epi32(s[0] as i32),
+        b: _mm512_set1_epi32(s[1] as i32),
+        c: _mm512_set1_epi32(s[2] as i32),
+        d: _mm512_set1_epi32(s[3] as i32),
+        e: _mm512_set1_epi32(s[4] as i32),
+        f: _mm512_set1_epi32(s[5] as i32),
+        g: _mm512_set1_epi32(s[6] as i32),
+        h: _mm512_set1_epi32(s[7] as i32),
+        w0_16: _mm512_set1_epi32(w0.wrapping_add(sig0_u32(w1)) as i32),
+        w1_17: _mm512_set1_epi32(w1.wrapping_add(sig0_u32(w2)).wrapping_add(s1_816) as i32),
+        w2_18: _mm512_set1_epi32(w2.wrapping_add(sig0_u32(w3)) as i32),
+        w3_19: _mm512_set1_epi32(w3.wrapping_add(sig0_u32(w4)) as i32),
+        w4: _mm512_set1_epi32(w4 as i32),
     }
 }
 
@@ -1553,12 +1688,36 @@ unsafe fn hash_h_16way_avx512(
     right: &[__m512i; 4],
 ) -> [__m512i; 4] {
     unsafe {
+        #[inline(always)]
+        fn sig0_u32(x: u32) -> u32 {
+            x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3)
+        }
+        // RoundsPrefix: compute Rounds 0..4 ONCE in scalar over uniform (m0[0..3], m0[3]|(height>>16))
+        // and fold scalar w0_16, w1_17 (with sig1(944)), w2_18 before broadcasting into AVX-512!
+        let w0_s = m0[0];
+        let w1_s = m0[1];
+        let w2_s = m0[2];
+        let w3_s = m0[3] | (height >> 16);
+        let r4 = sha256_rounds_prefix_r4(init, w0_s, w1_s, w2_s, w3_s);
+
+        let mut e = _mm512_set1_epi32(r4[0] as i32);
+        let mut f = _mm512_set1_epi32(r4[1] as i32);
+        let mut g = _mm512_set1_epi32(r4[2] as i32);
+        let mut h = _mm512_set1_epi32(r4[3] as i32);
+        let mut a = _mm512_set1_epi32(r4[4] as i32);
+        let mut b = _mm512_set1_epi32(r4[5] as i32);
+        let mut c = _mm512_set1_epi32(r4[6] as i32);
+        let mut d = _mm512_set1_epi32(r4[7] as i32);
+
         let h_hi = _mm512_set1_epi32((height << 16) as i32);
-        let w = [
-            _mm512_set1_epi32(m0[0] as i32),
-            _mm512_set1_epi32(m0[1] as i32),
-            _mm512_set1_epi32(m0[2] as i32),
-            _mm512_set1_epi32((m0[3] | (height >> 16)) as i32),
+        let mut w = [
+            _mm512_set1_epi32(w0_s.wrapping_add(sig0_u32(w1_s)) as i32),
+            _mm512_set1_epi32(
+                w1_s.wrapping_add(sig0_u32(w2_s))
+                    .wrapping_add(944u32.rotate_right(17) ^ 944u32.rotate_right(19)) as i32,
+            ),
+            _mm512_set1_epi32(w2_s.wrapping_add(sig0_u32(w3_s)) as i32),
+            _mm512_set1_epi32(w3_s as i32),
             _mm512_or_si512(h_hi, _mm512_srli_epi32(tree_idx, 16)),
             _mm512_or_si512(_mm512_slli_epi32(tree_idx, 16), _mm512_srli_epi32(left[0], 16)),
             _mm512_or_si512(_mm512_slli_epi32(left[0], 16), _mm512_srli_epi32(left[1], 16)),
@@ -1572,7 +1731,155 @@ unsafe fn hash_h_16way_avx512(
             _mm512_setzero_si512(),
             _mm512_set1_epi32(944),
         ];
-        sha256_16way_avx512(init, &w)
+        let k_ptr = SHA256_K.as_ptr();
+
+        macro_rules! rnd16 {
+            ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $wi:expr, $ki:expr) => {{
+                let s1 = _mm512_ternarylogic_epi32(
+                    _mm512_ror_epi32($e, 6),
+                    _mm512_ror_epi32($e, 11),
+                    _mm512_ror_epi32($e, 25),
+                    0x96,
+                );
+                let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
+                let t1 = _mm512_add_epi32(
+                    _mm512_add_epi32($h, s1),
+                    _mm512_add_epi32(ch, _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32))),
+                );
+                let s0 = _mm512_ternarylogic_epi32(
+                    _mm512_ror_epi32($a, 2),
+                    _mm512_ror_epi32($a, 13),
+                    _mm512_ror_epi32($a, 22),
+                    0x96,
+                );
+                let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
+                $d = _mm512_add_epi32($d, t1);
+                $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+            }};
+        }
+        macro_rules! sig0_v {
+            ($x:expr) => {
+                _mm512_ternarylogic_epi32(
+                    _mm512_ror_epi32($x, 7),
+                    _mm512_ror_epi32($x, 18),
+                    _mm512_srli_epi32($x, 3),
+                    0x96,
+                )
+            };
+        }
+        macro_rules! sig1_v {
+            ($x:expr) => {
+                _mm512_ternarylogic_epi32(
+                    _mm512_ror_epi32($x, 17),
+                    _mm512_ror_epi32($x, 19),
+                    _mm512_srli_epi32($x, 10),
+                    0x96,
+                )
+            };
+        }
+        macro_rules! sch16 {
+            ($i0:expr, $i1:expr, $i9:expr, $i14:expr) => {{
+                w[$i0] = _mm512_add_epi32(
+                    _mm512_add_epi32(w[$i0], sig0_v!(w[$i1])),
+                    _mm512_add_epi32(w[$i9], sig1_v!(w[$i14])),
+                );
+                w[$i0]
+            }};
+        }
+
+        // Rounds 4..16 (w14 = 0, w15 = 944 folded into K)
+        rnd16!(e, f, g, h, a, b, c, d, w[4], 4);
+        rnd16!(d, e, f, g, h, a, b, c, w[5], 5);
+        rnd16!(c, d, e, f, g, h, a, b, w[6], 6);
+        rnd16!(b, c, d, e, f, g, h, a, w[7], 7);
+        rnd16!(a, b, c, d, e, f, g, h, w[8], 8);
+        rnd16!(h, a, b, c, d, e, f, g, w[9], 9);
+        rnd16!(g, h, a, b, c, d, e, f, w[10], 10);
+        rnd16!(f, g, h, a, b, c, d, e, w[11], 11);
+        rnd16!(e, f, g, h, a, b, c, d, w[12], 12);
+        rnd16!(d, e, f, g, h, a, b, c, w[13], 13);
+        // Round 14 (w[14] == 0)
+        {
+            let s1 = _mm512_ternarylogic_epi32(_mm512_ror_epi32(g, 6), _mm512_ror_epi32(g, 11), _mm512_ror_epi32(g, 25), 0x96);
+            let ch = _mm512_ternarylogic_epi32(g, h, a, 0xCA);
+            let t1 = _mm512_add_epi32(_mm512_add_epi32(b, s1), _mm512_add_epi32(ch, _mm512_set1_epi32(*k_ptr.add(14) as i32)));
+            let s0 = _mm512_ternarylogic_epi32(_mm512_ror_epi32(c, 2), _mm512_ror_epi32(c, 13), _mm512_ror_epi32(c, 22), 0x96);
+            let maj = _mm512_ternarylogic_epi32(c, d, e, 0xE8);
+            f = _mm512_add_epi32(f, t1);
+            b = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+        }
+        // Round 15 (w[15] == 944)
+        {
+            let s1 = _mm512_ternarylogic_epi32(_mm512_ror_epi32(f, 6), _mm512_ror_epi32(f, 11), _mm512_ror_epi32(f, 25), 0x96);
+            let ch = _mm512_ternarylogic_epi32(f, g, h, 0xCA);
+            let t1 = _mm512_add_epi32(_mm512_add_epi32(a, s1), _mm512_add_epi32(ch, _mm512_set1_epi32((*k_ptr.add(15)).wrapping_add(944) as i32)));
+            let s0 = _mm512_ternarylogic_epi32(_mm512_ror_epi32(b, 2), _mm512_ror_epi32(b, 13), _mm512_ror_epi32(b, 22), 0x96);
+            let maj = _mm512_ternarylogic_epi32(b, c, d, 0xE8);
+            e = _mm512_add_epi32(e, t1);
+            a = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+        }
+
+        // Rounds 16..19 exploit pre-folded w[0..3] and w[14] == 0:
+        w[0] = _mm512_add_epi32(w[0], w[9]); // w0 + sig0(w1) + w9 + sig1(0)
+        rnd16!(a, b, c, d, e, f, g, h, w[0], 16);
+        w[1] = _mm512_add_epi32(w[1], w[10]); // w1 + sig0(w2) + w10 + sig1(944)
+        rnd16!(h, a, b, c, d, e, f, g, w[1], 17);
+        w[2] = _mm512_add_epi32(w[2], _mm512_add_epi32(w[11], sig1_v!(w[0])));
+        rnd16!(g, h, a, b, c, d, e, f, w[2], 18);
+        rnd16!(f, g, h, a, b, c, d, e, sch16!(3, 4, 12, 1), 19);
+        rnd16!(e, f, g, h, a, b, c, d, sch16!(4, 5, 13, 2), 20);
+        // w[14] == 0 at round 21:
+        w[5] = _mm512_add_epi32(_mm512_add_epi32(w[5], sig0_v!(w[6])), sig1_v!(w[3]));
+        rnd16!(d, e, f, g, h, a, b, c, w[5], 21);
+        rnd16!(c, d, e, f, g, h, a, b, sch16!(6, 7, 15, 4), 22);
+        rnd16!(b, c, d, e, f, g, h, a, sch16!(7, 8, 0, 5), 23);
+        rnd16!(a, b, c, d, e, f, g, h, sch16!(8, 9, 1, 6), 24);
+        rnd16!(h, a, b, c, d, e, f, g, sch16!(9, 10, 2, 7), 25);
+        rnd16!(g, h, a, b, c, d, e, f, sch16!(10, 11, 3, 8), 26);
+        rnd16!(f, g, h, a, b, c, d, e, sch16!(11, 12, 4, 9), 27);
+        rnd16!(e, f, g, h, a, b, c, d, sch16!(12, 13, 5, 10), 28);
+        // w[14] == 0 at round 29 (sig0(0) == 0):
+        w[13] = _mm512_add_epi32(w[13], _mm512_add_epi32(w[6], sig1_v!(w[11])));
+        rnd16!(d, e, f, g, h, a, b, c, w[13], 29);
+        // w[14] == 0 at round 30:
+        w[14] = _mm512_add_epi32(
+            _mm512_set1_epi32(sig0_u32(944) as i32),
+            _mm512_add_epi32(w[7], sig1_v!(w[12])),
+        );
+        rnd16!(c, d, e, f, g, h, a, b, w[14], 30);
+        rnd16!(b, c, d, e, f, g, h, a, sch16!(15, 0, 8, 13), 31);
+
+        macro_rules! block16_avx512 {
+            ($base:expr) => {
+                rnd16!(a, b, c, d, e, f, g, h, sch16!(0, 1, 9, 14), $base + 0);
+                rnd16!(h, a, b, c, d, e, f, g, sch16!(1, 2, 10, 15), $base + 1);
+                rnd16!(g, h, a, b, c, d, e, f, sch16!(2, 3, 11, 0), $base + 2);
+                rnd16!(f, g, h, a, b, c, d, e, sch16!(3, 4, 12, 1), $base + 3);
+                rnd16!(e, f, g, h, a, b, c, d, sch16!(4, 5, 13, 2), $base + 4);
+                rnd16!(d, e, f, g, h, a, b, c, sch16!(5, 6, 14, 3), $base + 5);
+                rnd16!(c, d, e, f, g, h, a, b, sch16!(6, 7, 15, 4), $base + 6);
+                rnd16!(b, c, d, e, f, g, h, a, sch16!(7, 8, 0, 5), $base + 7);
+                rnd16!(a, b, c, d, e, f, g, h, sch16!(8, 9, 1, 6), $base + 8);
+                rnd16!(h, a, b, c, d, e, f, g, sch16!(9, 10, 2, 7), $base + 9);
+                rnd16!(g, h, a, b, c, d, e, f, sch16!(10, 11, 3, 8), $base + 10);
+                rnd16!(f, g, h, a, b, c, d, e, sch16!(11, 12, 4, 9), $base + 11);
+                rnd16!(e, f, g, h, a, b, c, d, sch16!(12, 13, 5, 10), $base + 12);
+                rnd16!(d, e, f, g, h, a, b, c, sch16!(13, 14, 6, 11), $base + 13);
+                rnd16!(c, d, e, f, g, h, a, b, sch16!(14, 15, 7, 12), $base + 14);
+                rnd16!(b, c, d, e, f, g, h, a, sch16!(15, 0, 8, 13), $base + 15);
+            };
+        }
+
+        block16_avx512!(32);
+        block16_avx512!(48);
+        let _ = (e, f, g, h);
+
+        [
+            _mm512_add_epi32(a, _mm512_set1_epi32(init[0] as i32)),
+            _mm512_add_epi32(b, _mm512_set1_epi32(init[1] as i32)),
+            _mm512_add_epi32(c, _mm512_set1_epi32(init[2] as i32)),
+            _mm512_add_epi32(d, _mm512_set1_epi32(init[3] as i32)),
+        ]
     }
 }
 
@@ -1691,15 +1998,39 @@ impl Sha256Midstate {
     }
 
     pub fn hash_h_4way(&self, m0: [u32; 4], height: u32, base_idx: u32, pairs: &[Node]) -> [Node; 4] {
-        [
-            self.hash_h(m0, height, base_idx, pairs[0], pairs[1]),
-            self.hash_h(m0, height, base_idx + 1, pairs[2], pairs[3]),
-            self.hash_h(m0, height, base_idx + 2, pairs[4], pairs[5]),
-            self.hash_h(m0, height, base_idx + 3, pairs[6], pairs[7]),
-        ]
+        self.hash_h_4way_var(
+            m0,
+            height,
+            [base_idx, base_idx + 1, base_idx + 2, base_idx + 3],
+            [pairs[0], pairs[2], pairs[4], pairs[6]],
+            [pairs[1], pairs[3], pairs[5], pairs[7]],
+        )
     }
 
     pub fn hash_f_4way_var(&self, m0: [u32; 4], word6: [u32; 4], word7: [u32; 4], inputs: [Node; 4]) -> [Node; 4] {
+        if std::is_x86_feature_detected!("sha")
+            && std::is_x86_feature_detected!("avx512vl")
+            && std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("sse4.1")
+            && std::is_x86_feature_detected!("ssse3")
+        {
+            let init = self.state();
+            let mut w = [[0u32; 16]; 4];
+            for i in 0..4 {
+                let inp = inputs[i];
+                w[i] = [
+                    m0[0], m0[1], m0[2], m0[3] | (word6[i] >> 16),
+                    (word6[i] << 16) | (word7[i] >> 16),
+                    (word7[i] << 16) | (inp[0] >> 16),
+                    (inp[0] << 16) | (inp[1] >> 16),
+                    (inp[1] << 16) | (inp[2] >> 16),
+                    (inp[2] << 16) | (inp[3] >> 16),
+                    (inp[3] << 16) | 0x8000,
+                    0, 0, 0, 0, 0, 816,
+                ];
+            }
+            return unsafe { sha256_compress_4way_shani(&init, &w) };
+        }
         [
             self.hash_f(m0, word6[0], word7[0], inputs[0]),
             self.hash_f(m0, word6[1], word7[1], inputs[1]),
@@ -1716,6 +2047,34 @@ impl Sha256Midstate {
         lefts: [Node; 4],
         rights: [Node; 4],
     ) -> [Node; 4] {
+        if std::is_x86_feature_detected!("sha")
+            && std::is_x86_feature_detected!("avx512vl")
+            && std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("sse4.1")
+            && std::is_x86_feature_detected!("ssse3")
+        {
+            let init = self.state();
+            let mut w = [[0u32; 16]; 4];
+            for i in 0..4 {
+                let l = lefts[i];
+                let r = rights[i];
+                w[i] = [
+                    m0[0], m0[1], m0[2], m0[3] | (height >> 16),
+                    (height << 16) | (tree_idx[i] >> 16),
+                    (tree_idx[i] << 16) | (l[0] >> 16),
+                    (l[0] << 16) | (l[1] >> 16),
+                    (l[1] << 16) | (l[2] >> 16),
+                    (l[2] << 16) | (l[3] >> 16),
+                    (l[3] << 16) | (r[0] >> 16),
+                    (r[0] << 16) | (r[1] >> 16),
+                    (r[1] << 16) | (r[2] >> 16),
+                    (r[2] << 16) | (r[3] >> 16),
+                    (r[3] << 16) | 0x8000,
+                    0, 944,
+                ];
+            }
+            return unsafe { sha256_compress_4way_shani(&init, &w) };
+        }
         [
             self.hash_h(m0, height, tree_idx[0], lefts[0], rights[0]),
             self.hash_h(m0, height, tree_idx[1], lefts[1], rights[1]),
@@ -2450,9 +2809,47 @@ impl Sha256Midstate {
                 if active == 0 {
                     break;
                 }
-                if active <= 2 {
-                    for l in 0..16usize {
-                        if lane_rem[l] > 0 {
+                if active <= 4 {
+                    // Use 4-stream interleaved SHA-NI (64 ns vs 105 ns 16-way AVX-512) when <= 4 chains remain!
+                    let mut idx_map = [0usize; 4];
+                    let mut n_act = 0usize;
+                    for (l, &rem) in lane_rem.iter().enumerate() {
+                        if rem > 0 {
+                            idx_map[n_act] = l;
+                            n_act += 1;
+                        }
+                    }
+                    if n_act >= 2
+                        && std::is_x86_feature_detected!("sha")
+                        && std::is_x86_feature_detected!("avx512vl")
+                    {
+                        let mut c4 = [0u32; 4];
+                        let mut s4 = [0u32; 4];
+                        let mut v4 = [[0u32; 4]; 4];
+                        let mut rem4 = [0u8; 4];
+                        for i in 0..n_act {
+                            let l = idx_map[i];
+                            c4[i] = lane_c[l];
+                            s4[i] = lane_s[l];
+                            v4[i] = lane_v[l];
+                            rem4[i] = lane_rem[l];
+                        }
+                        let max_rem = rem4.iter().copied().max().unwrap_or(0);
+                        for _ in 0..max_rem {
+                            let next_v = self.hash_f_4way_var(m0h, c4, s4, v4);
+                            for i in 0..n_act {
+                                if rem4[i] > 0 {
+                                    v4[i] = next_v[i];
+                                    s4[i] += 1;
+                                    rem4[i] -= 1;
+                                }
+                            }
+                        }
+                        for i in 0..n_act {
+                            ends[c4[i] as usize] = v4[i];
+                        }
+                    } else {
+                        for &l in &idx_map[..n_act] {
                             let mut v = lane_v[l];
                             for s in lane_s[l]..15 {
                                 v = self.hash_f(m0h, lane_c[l], s, v);
@@ -2534,16 +2931,14 @@ impl Sha256Midstate {
         target_idx: u32,
         out_sk: &mut Option<Node>,
     ) -> [Node; 4] {
-        let mut out = [[0u32; 4]; 4];
-        for i in 0..4u32 {
-            let idx = base_idx + i;
-            let sk = self.hash_f(m0_prf, 0, idx, sk_seed);
-            if idx == target_idx {
-                *out_sk = Some(sk);
+        let idxs = [base_idx, base_idx + 1, base_idx + 2, base_idx + 3];
+        let sks = self.hash_f_4way_var(m0_prf, [0; 4], idxs, [sk_seed; 4]);
+        for i in 0..4usize {
+            if idxs[i] == target_idx {
+                *out_sk = Some(sks[i]);
             }
-            out[i as usize] = self.hash_f(m0_tree, 0, idx, sk);
         }
-        out
+        self.hash_f_4way_var(m0_tree, [0; 4], idxs, sks)
     }
 
     /// 16-way AVX-512 zero-allocation stack-streaming FORS tree!
@@ -2609,6 +3004,10 @@ impl Sha256Midstate {
                 _mm512_set1_epi32(sk_seed[2] as i32),
                 _mm512_set1_epi32(sk_seed[3] as i32),
             ];
+            let num_leaves = 1usize << height;
+            let use_r5 = base_idx as usize + num_leaves <= 65536;
+            let r5_p = precompute_r5_scalar_avx512(&init, m0_prf, 0);
+            let r5_t = precompute_r5_scalar_avx512(&init, m0_tree, 0);
             let m0_p = [
                 _mm512_set1_epi32(m0_prf[0] as i32),
                 _mm512_set1_epi32(m0_prf[1] as i32),
@@ -2622,7 +3021,6 @@ impl Sha256Midstate {
                 _mm512_set1_epi32(m0_tree[3] as i32),
             ];
 
-            let num_leaves = 1usize << height;
             let target_global = base_idx + target_local;
             let target_u = target_local as usize;
             let mut target_sk = [0u32; 4];
@@ -2646,13 +3044,21 @@ impl Sha256Midstate {
                         *slot = idx0 + l as u32;
                     }
                     let w7 = _mm512_loadu_si512(idxs.as_ptr() as *const __m512i);
-                    let sks = hash_f_16way_avx512(&init, &m0_p, zero, w7, &sk_v);
+                    let sks = if use_r5 {
+                        hash_f_16way_avx512_from_r5(&init, &r5_p, w7, &sk_v)
+                    } else {
+                        hash_f_16way_avx512(&init, &m0_p, zero, w7, &sk_v)
+                    };
                     if target_global >= idx0 && target_global < idx0 + 16 {
                         let mut tmp = [[0u32; 4]; 16];
                         store_16_nodes(&sks, &mut tmp);
                         target_sk = tmp[(target_global - idx0) as usize];
                     }
-                    let lv = hash_f_16way_avx512(&init, &m0_t, zero, w7, &sks);
+                    let lv = if use_r5 {
+                        hash_f_16way_avx512_from_r5(&init, &r5_t, w7, &sks)
+                    } else {
+                        hash_f_16way_avx512(&init, &m0_t, zero, w7, &sks)
+                    };
                     let mut tmp = [[0u32; 4]; 16];
                     store_16_nodes(&lv, &mut tmp);
                     l0[half * 16..half * 16 + 16].copy_from_slice(&tmp);
@@ -2680,7 +3086,7 @@ impl Sha256Midstate {
                     auth[1] = l1[t1_sib - (base >> 1)];
                 }
 
-                // Height 2: 16 -> 8 in ONE AVX-512 H call (8 active lanes)!
+                // Height 2: 16 -> 8 in ONE AVX-512 H call (105 ns vs 128 ns for 2x 4-stream SHA-NI)!
                 let h2_base = (base_idx + base as u32) >> 2;
                 for p in 0..8 {
                     lefts[p] = l1[2 * p];
@@ -2698,10 +3104,7 @@ impl Sha256Midstate {
 
                 // Heights 3 (8->4), 4 (4->2), 5 (2->1) via SHA-NI (~0.2 us)
                 let h3_base = (base_idx + base as u32) >> 3;
-                let mut l3 = [[0u32; 4]; 4];
-                for p in 0..4 {
-                    l3[p] = self.hash_h(m0_tree, 3, h3_base + p as u32, l2[2 * p], l2[2 * p + 1]);
-                }
+                let l3 = self.hash_h_4way(m0_tree, 3, h3_base, &l2[..8]);
                 let t3_sib = (target_u >> 3) ^ 1;
                 if t3_sib >= (base >> 3) && t3_sib < (base >> 3) + 4 {
                     auth[3] = l3[t3_sib - (base >> 3)];

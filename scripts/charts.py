@@ -397,7 +397,7 @@ def generate_all() -> None:
 
     # 4. AMD Strix Halo Zen 5 + Radeon 8060S — Verify (1T latency & Distinct-Key Batch Verify)
     z5_v_1t = [
-        ("mach205 1T", "mach_gpu", [29.0, 77.0, 85.0, 211.0]),
+        ("mach205 1T", "mach_gpu", [29.0, 77.0, 68.0, 176.0]),
         ("slh-dsa 1T", "other", [130.6, 361.3, 488.8, 1362.7]),
         ("fips205 1T", "fastslh", [199.4, 556.3, 1389.8, 3888.4]),
     ]

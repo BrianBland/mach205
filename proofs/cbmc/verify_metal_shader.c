@@ -379,6 +379,29 @@ void verify_sha256_f_hash_fast_schedule(void) {
 }
 
 /* Property 7: Full 64-round uninterpreted-oracle wiring isomorphism on sha256_block_reg & sha256_f_reg */
+/* Property 8: Hoisted Round 5 (`r5_t1_base` + `r5_s0_maj` precomputed outside 15-step loop)
+ * in `shaders/slh_sha2.metal` matches textbook FIPS 180-4 `RND` for all 32-bit inputs. */
+void verify_hoisted_r5_exact(void) {
+    uint a5 = nondet_u32(), b5 = nondet_u32(), c5 = nondet_u32(), d5 = nondet_u32();
+    uint e5 = nondet_u32(), f5 = nondet_u32(), g5 = nondet_u32(), h5 = nondet_u32();
+    uint w5 = nondet_u32(), k5 = nondet_u32();
+
+    uint r5_t1_base = c5 + (rotr32(h5, 6u) ^ rotr32(h5, 11u) ^ rotr32(h5, 25u))
+                        + (((a5 ^ b5) & h5) ^ b5) + k5;
+    uint r5_s0_maj  = (rotr32(d5, 2u) ^ rotr32(d5, 13u) ^ rotr32(d5, 22u))
+                        + ((d5 & e5) | (f5 & (d5 | e5)));
+    uint t1_r5 = r5_t1_base + w5;
+    uint g_fast = g5 + t1_r5;
+    uint c_fast = t1_r5 + r5_s0_maj;
+
+    uint d_ref = d5, e_ref = e5, f_ref = f5, g_ref = g5;
+    uint h_ref = h5, a_ref = a5, b_ref = b5, c_ref = c5;
+    RND(d_ref, e_ref, f_ref, g_ref, h_ref, a_ref, b_ref, c_ref, w5, k5);
+
+    assert(g_fast == g_ref);
+    assert(c_fast == c_ref);
+}
+
 #undef RND
 #undef RND_Z
 #undef SCH
@@ -411,29 +434,6 @@ static inline uint sch_trace_step(uint* x0, uint x1, uint x9, uint x14) {
 
 #define RND_Z(a, b, c, d, e, f, g, h, ki) RND(a, b, c, d, e, f, g, h, 0u, ki)
 #define SCH(x0, x1, x9, x14) sch_trace_step(&(x0), (x1), (x9), (x14))
-/* Property 8: Hoisted Round 5 (`r5_t1_base` + `r5_s0_maj` precomputed outside 15-step loop)
- * in `shaders/slh_sha2.metal` matches textbook FIPS 180-4 `RND` for all 32-bit inputs. */
-void verify_hoisted_r5_exact(void) {
-    uint a5 = nondet_u32(), b5 = nondet_u32(), c5 = nondet_u32(), d5 = nondet_u32();
-    uint e5 = nondet_u32(), f5 = nondet_u32(), g5 = nondet_u32(), h5 = nondet_u32();
-    uint w5 = nondet_u32(), k5 = nondet_u32();
-
-    uint r5_t1_base = c5 + (rotr32(h5, 6u) ^ rotr32(h5, 11u) ^ rotr32(h5, 25u))
-                        + (((a5 ^ b5) & h5) ^ b5) + k5;
-    uint r5_s0_maj  = (rotr32(d5, 2u) ^ rotr32(d5, 13u) ^ rotr32(d5, 22u))
-                        + ((d5 & e5) | (f5 & (d5 | e5)));
-    uint t1_r5 = r5_t1_base + w5;
-    uint g_fast = g5 + t1_r5;
-    uint c_fast = t1_r5 + r5_s0_maj;
-
-    uint d_ref = d5, e_ref = e5, f_ref = f5, g_ref = g5;
-    uint h_ref = h5, a_ref = a5, b_ref = b5, c_ref = c5;
-    RND(d_ref, e_ref, f_ref, g_ref, h_ref, a_ref, b_ref, c_ref, w5, k5);
-
-    assert(g_fast == g_ref);
-    assert(c_fast == c_ref);
-}
-
 #define OVERRIDE_RND_WIRING 1
 #include "slh_sha2_wiring.h"
 

@@ -45,6 +45,8 @@ struct ShakeGpuParams {
     u32x2 rc_bi[24];        // Pre-interleaved Keccak round constants (even bits in .x, odd in .y)
     u32x2 pk_seed_bi[2];    // Pre-interleaved wave-uniform PK.seed
     u32x2 sk_seed_bi[2];    // Pre-interleaved wave-uniform SK.seed
+    uint gpu_total_leaves;  // Total WOTS+ leaves per sig on GPU (supports fractional layer split!)
+    uint _pad;
 };
 
 __device__ __forceinline__ uint bswap32(uint v) {
@@ -373,7 +375,7 @@ extern "C" __global__ void shake_wots_chains_1d_soa(
     uint gid = blockIdx.x * blockDim.x + threadIdx.x;
 
     (void)rc;
-    uint per_sig_leaves = params_arr[0].active_layers * params_arr[0].xmss_leaves;
+    uint per_sig_leaves = params_arr[0].gpu_total_leaves;
     uint per_sig_threads = per_sig_leaves * 35u;
     uint total_threads = params_arr[0].batch_size * per_sig_threads;
     if (gid >= total_threads) return;
@@ -424,7 +426,7 @@ extern "C" __global__ void shake_wots_tl_1d_soa(
 ) {
     uint gid = blockIdx.x * blockDim.x + threadIdx.x;
 
-    uint per_sig_leaves = params_arr[0].active_layers * params_arr[0].xmss_leaves;
+    uint per_sig_leaves = params_arr[0].gpu_total_leaves;
     uint total_leaves = params_arr[0].batch_size * per_sig_leaves;
     if (gid >= total_leaves) return;
 
@@ -528,7 +530,8 @@ extern "C" __global__ void shake_xmss_merkle_tg(
 
     uint n_leaves = p.xmss_leaves;
     uint hp = p.hp;
-    uint leaf_base = (bi * active_layers + layer) * n_leaves;
+    uint per_sig_leaves = params_arr[0].gpu_total_leaves;
+    uint leaf_base = bi * per_sig_leaves + layer * n_leaves;
 
     __shared__ u64x2 nodes[512];
     for (uint i = tid; i < n_leaves; i += tg_size) {

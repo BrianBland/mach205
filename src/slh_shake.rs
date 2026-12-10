@@ -355,6 +355,22 @@ impl<P: Sha2Cat1Params> CachedHypertreeShake<P> {
             node_idx >>= 1;
         }
     }
+
+    #[inline]
+    pub fn write_auth_path_slice(&self, j: usize, tree_idx: u64, leaf_idx: u32, out: &mut [u8]) -> usize {
+        let offset = P::D - 1 - j;
+        let l = P::XMSS_LEAVES;
+        let base = (tree_idx as usize) * (2 * l);
+        let heap = &self.layers[offset][base..base + 2 * l];
+        let mut node_idx = l + (leaf_idx as usize);
+        let mut pos = 0usize;
+        for _ in 0..P::HP {
+            out[pos..pos + N].copy_from_slice(&shake_node_to_bytes(heap[node_idx ^ 1]));
+            pos += N;
+            node_idx >>= 1;
+        }
+        pos
+    }
 }
 
 /// FIPS 205 `SLH-DSA-SHAKE-128{s,f}` signing key.

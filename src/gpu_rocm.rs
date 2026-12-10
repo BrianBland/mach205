@@ -365,6 +365,8 @@ struct ShakeGpuParams {
     rc_bi: [[u32; 2]; 24],
     pk_seed_bi: [[u32; 2]; 2],
     sk_seed_bi: [[u32; 2]; 2],
+    gpu_total_leaves: u32,
+    _pad: u32,
 }
 
 #[repr(C)]
@@ -737,7 +739,7 @@ impl RocmSlhEngine {
         let mut fors_auths = [[0u32; 4]; 33 * 12];
         let mut fors_roots = [[0u32; 4]; 33];
         let mut wots_tables = [[[[0u32; 4]; 16]; LEN]; 24];
-        let mut cpu_layer_leaves = vec![[0u32; 4]; cpu_offload_layers * P::XMSS_LEAVES];
+        let mut cpu_layer_leaves = [[0u32; 4]; 7 * 512];
 
         let m0_prf = adrs_m0(0, idx_tree, ADRS_FORS_PRF, idx_leaf);
         let m0_tree = adrs_m0(0, idx_tree, ADRS_FORS_TREE, idx_leaf);
@@ -836,16 +838,16 @@ impl RocmSlhEngine {
         for off_i in 0..cpu_offload_layers {
             let j = gpu_layers + off_i;
             let m0_t = adrs_m0(j as u8, layer_trees[j], ADRS_TREE, 0);
-            let mut lvl = cpu_layer_leaves[off_i * P::XMSS_LEAVES..(off_i + 1) * P::XMSS_LEAVES].to_vec();
+            let lvl = &mut cpu_layer_leaves[off_i * P::XMSS_LEAVES..(off_i + 1) * P::XMSS_LEAVES];
+            let mut width = P::XMSS_LEAVES;
             let mut idx = layer_leaves[j] as usize;
             for h in 1..=P::HP {
                 cpu_auths[off_i * P::HP + (h - 1)] = lvl[idx ^ 1];
-                let next_len = lvl.len() / 2;
-                let mut next = vec![[0u32; 4]; next_len];
+                let next_len = width >> 1;
                 for p in 0..next_len {
-                    next[p] = sk.midstate.hash_h(m0_t, h as u32, p as u32, lvl[2 * p], lvl[2 * p + 1]);
+                    lvl[p] = sk.midstate.hash_h(m0_t, h as u32, p as u32, lvl[2 * p], lvl[2 * p + 1]);
                 }
-                lvl = next;
+                width = next_len;
                 idx >>= 1;
             }
             cpu_roots[off_i] = lvl[0];
@@ -965,7 +967,7 @@ impl RocmSlhEngine {
         let mut fors_roots = [[0u32; 4]; 33];
         let mut wots_tables = [[[[0u32; 4]; 16]; LEN]; 24];
         let mut cached_wots_sigs = [[[0u32; 4]; LEN]; 24];
-        let mut cpu_layer_leaves = vec![[0u32; 4]; cpu_offload_layers * P::XMSS_LEAVES];
+        let mut cpu_layer_leaves = [[0u32; 4]; 7 * 512];
 
         let m0_prf = adrs_m0(0, idx_tree, ADRS_FORS_PRF, idx_leaf);
         let m0_tree = adrs_m0(0, idx_tree, ADRS_FORS_TREE, idx_leaf);
@@ -1044,16 +1046,16 @@ impl RocmSlhEngine {
         for off_i in 0..cpu_offload_layers {
             let j = gpu_layers + off_i;
             let m0_t = adrs_m0(j as u8, layer_trees[j], ADRS_TREE, 0);
-            let mut lvl = cpu_layer_leaves[off_i * P::XMSS_LEAVES..(off_i + 1) * P::XMSS_LEAVES].to_vec();
+            let lvl = &mut cpu_layer_leaves[off_i * P::XMSS_LEAVES..(off_i + 1) * P::XMSS_LEAVES];
+            let mut width = P::XMSS_LEAVES;
             let mut idx = layer_leaves[j] as usize;
             for h in 1..=P::HP {
                 cpu_auths[off_i * P::HP + (h - 1)] = lvl[idx ^ 1];
-                let next_len = lvl.len() / 2;
-                let mut next = vec![[0u32; 4]; next_len];
+                let next_len = width >> 1;
                 for p in 0..next_len {
-                    next[p] = sk.midstate.hash_h(m0_t, h as u32, p as u32, lvl[2 * p], lvl[2 * p + 1]);
+                    lvl[p] = sk.midstate.hash_h(m0_t, h as u32, p as u32, lvl[2 * p], lvl[2 * p + 1]);
                 }
-                lvl = next;
+                width = next_len;
                 idx >>= 1;
             }
             cpu_roots[off_i] = lvl[0];
@@ -1419,7 +1421,7 @@ impl Drop for RocmShakeEngine {
             let _ = (self.api.hip_free)(self.buf_rc);
             let _ = (self.api.hip_host_free)(self.buf_params);
             let _ = (self.api.hip_free)(self.buf_wots_ends);
-            let _ = (self.api.hip_free)(self.buf_xmss_leaves);
+            let _ = (self.api.hip_host_free)(self.buf_xmss_leaves);
             let _ = (self.api.hip_host_free)(self.buf_xmss_roots);
             let _ = (self.api.hip_host_free)(self.buf_xmss_auths);
             let _ = (self.api.hip_host_free)(self.buf_batch_params);
@@ -1446,7 +1448,7 @@ impl RocmShakeEngine {
         let buf_rc = api.alloc_device_with_data(&KECCAK_RC)?;
         let buf_params = api.alloc_host(core::mem::size_of::<ShakeGpuParams>())?;
         let buf_wots_ends = api.alloc_device(max_leaves * 35 * 16)?;
-        let buf_xmss_leaves = api.alloc_device(max_leaves * 16)?;
+        let buf_xmss_leaves = api.alloc_host(max_leaves * 16)?;
         let buf_xmss_roots = api.alloc_host(24 * 16)?;
         let buf_xmss_auths = api.alloc_host(24 * 9 * 16)?;
 
@@ -1491,6 +1493,25 @@ impl RocmShakeEngine {
         opt_rand: Option<[u8; N]>,
         cache: Option<&CachedHypertreeShake<P>>,
     ) -> Vec<u8> {
+        let mut sig = vec![0u8; P::SIG_LEN];
+        let written = self.sign_into(sk, pool, ctx, msg, opt_rand, cache, &mut sig);
+        debug_assert_eq!(written, P::SIG_LEN);
+        sig
+    }
+
+    /// Zero-allocation FIPS 205 `SLH-DSA-SHAKE-128{s,f}` signer writing directly into `out[..P::SIG_LEN]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_into<P: Sha2Cat1Params>(
+        &self,
+        sk: &ShakeSigningKey<P>,
+        pool: &FastPool,
+        ctx: &[u8],
+        msg: &[u8],
+        opt_rand: Option<[u8; N]>,
+        cache: Option<&CachedHypertreeShake<P>>,
+        out: &mut [u8],
+    ) -> usize {
+        assert!(out.len() >= P::SIG_LEN, "output slice too small for signature");
         let _guard = self.lock.lock().unwrap();
         let opt = opt_rand.unwrap_or(sk.pk_seed);
         let r = prf_msg_shake(&sk.sk_prf, &opt, ctx, msg);
@@ -1506,28 +1527,49 @@ impl RocmShakeEngine {
         let cache_depth = cache.map(|c| c.depth()).unwrap_or(0);
         let active_layers = P::D - cache_depth;
         if active_layers == 0 {
-            return sk.sign_fast_pool(pool, ctx, msg, Some(opt), cache);
+            let sig = sk.sign_fast_pool(pool, ctx, msg, Some(opt), cache);
+            out[..P::SIG_LEN].copy_from_slice(&sig);
+            return P::SIG_LEN;
         }
 
-        // Hybrid GPU + Zen 5 CPU layer split for 128s (2 CPU layers stateless, 1 CPU layer cached)
-        let default_cl = if active_layers >= 7 { 2 } else { 1 };
-        let cpu_offload_layers = if P::XMSS_LEAVES == 512 && active_layers >= 4 && pool.num_threads() >= 16 {
-            std::env::var("MACH205_ROCM_SHAKE_CPU_LAYERS")
-                .ok()
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(default_cl)
-                .min(active_layers.saturating_sub(1))
+        // Fractional sub-layer GPU + Zen 5 CPU leaf split for 128s (multiples of 8 leaves).
+        let total_active_leaves = active_layers * P::XMSS_LEAVES;
+        let gpu_total_leaves = if P::XMSS_LEAVES == 512 && active_layers >= 4 && pool.num_threads() >= 12 {
+            let default_gpu_leaves = if let Ok(v) = std::env::var("MACH205_ROCM_SHAKE_GPU_LEAVES")
+                && let Ok(n) = v.parse::<usize>()
+            {
+                (n / 8) * 8
+            } else if let Ok(v) = std::env::var("MACH205_ROCM_SHAKE_CPU_LAYERS")
+                && let Ok(cl) = v.parse::<usize>()
+            {
+                active_layers.saturating_sub(cl.min(active_layers.saturating_sub(1))) * P::XMSS_LEAVES
+            } else if active_layers >= 7 {
+                // Stateless (7L = 3584 leaves): 4.5 GPU layers (2304), 2.5 CPU layers (1280) + FORS
+                4 * 512 + 256
+            } else if active_layers == 6 {
+                // +top (6L = 3072 leaves): 4.0 GPU layers (2048), 2.0 CPU layers (1024) + FORS
+                4 * 512
+            } else {
+                // +d2 (5L = 2560 leaves): 3.5 GPU layers (1792), 1.5 CPU layers (768) + FORS
+                3 * 512 + 256
+            };
+            default_gpu_leaves.min(total_active_leaves)
         } else {
-            0
+            total_active_leaves
         };
-        let gpu_layers = active_layers - cpu_offload_layers;
+        let gpu_full_layers = gpu_total_leaves / P::XMSS_LEAVES;
+        let split_leaves = gpu_total_leaves % P::XMSS_LEAVES;
+        let has_split = split_leaves > 0;
+        let cpu_total_leaves = total_active_leaves - gpu_total_leaves;
+        let cpu_leaf_groups = cpu_total_leaves / 8;
+        let cpu_layer_count = active_layers - gpu_full_layers;
 
-        if gpu_layers > 0 {
+        if gpu_total_leaves > 0 {
             let gp = ShakeGpuParams {
                 pk_seed: sk.ctx.pk_seed,
                 sk_seed: sk.sk_seed,
                 xmss_leaves: P::XMSS_LEAVES as u32,
-                active_layers: gpu_layers as u32,
+                active_layers: gpu_full_layers as u32,
                 hp: P::HP as u32,
                 batch_size: 1,
                 layer_trees,
@@ -1535,9 +1577,11 @@ impl RocmShakeEngine {
                 rc_bi: KECCAK_RC_BI,
                 pk_seed_bi: [to_bi_u64(sk.ctx.pk_seed[0]), to_bi_u64(sk.ctx.pk_seed[1])],
                 sk_seed_bi: [to_bi_u64(sk.sk_seed[0]), to_bi_u64(sk.sk_seed[1])],
+                gpu_total_leaves: gpu_total_leaves as u32,
+                _pad: 0,
             };
             unsafe { ptr::write(self.buf_params as *mut ShakeGpuParams, gp); }
-            let total_leaves = (gpu_layers * P::XMSS_LEAVES) as u32;
+            let total_leaves = gpu_total_leaves as u32;
             let total_chains = total_leaves * 35;
             let mut a1 = [self.buf_params, self.buf_rc, self.buf_wots_ends];
             let mut a2 = [self.buf_params, self.buf_rc, self.buf_wots_ends, self.buf_xmss_leaves];
@@ -1548,16 +1592,20 @@ impl RocmShakeEngine {
             unsafe {
                 self.api.launch_1d(self.fn_chains, total_chains.div_ceil(64), 64, self.stream, &mut a1);
                 self.api.launch_1d(self.fn_tl, total_leaves.div_ceil(64), 64, self.stream, &mut a2);
-                self.api.launch_1d(self.fn_merkle, gpu_layers as u32, tg_merkle, self.stream, &mut a3);
+                if gpu_full_layers > 0 {
+                    self.api.launch_1d(self.fn_merkle, gpu_full_layers as u32, tg_merkle, self.stream, &mut a3);
+                }
             }
         }
 
+        // Stack-allocated zero-malloc scratch buffers!
         let mut fors_sks = [[0u64; 2]; 33];
         let mut fors_auths = [[0u64; 2]; 33 * 12];
         let mut fors_roots = [[0u64; 2]; 33];
+        let mut fors_subroots = [[0u64; 2]; 14 * 8];
         let mut wots_tables = [[[[0u64; 2]; 16]; LEN]; 24];
         let mut cached_wots_sigs = [[[0u64; 2]; LEN]; 24];
-        let mut cpu_layer_leaves = vec![[0u64; 2]; cpu_offload_layers * P::XMSS_LEAVES];
+        let mut cpu_layer_leaves = [[0u64; 2]; 7 * 512];
 
         let ap = shake_adrs_lanes(0, idx_tree, ADRS_FORS_PRF, idx_leaf, 0, 0);
         let at = shake_adrs_lanes(0, idx_tree, ADRS_FORS_TREE, idx_leaf, 0, 0);
@@ -1565,37 +1613,82 @@ impl RocmShakeEngine {
         let fors_sks_p = SyncSlice(fors_sks.as_mut_ptr());
         let fors_auths_p = SyncSlice(fors_auths.as_mut_ptr());
         let fors_roots_p = SyncSlice(fors_roots.as_mut_ptr());
+        let fors_subroots_p = SyncSlice(fors_subroots.as_mut_ptr());
         let wots_tables_p = SyncSlice(wots_tables.as_mut_ptr());
         let cached_sigs_p = SyncSlice(cached_wots_sigs.as_mut_ptr());
         let cpu_leaves_p = SyncSlice(cpu_layer_leaves.as_mut_ptr());
 
-        let offload_leaf_groups = cpu_offload_layers * (P::XMSS_LEAVES / 8);
-        let gpu_wots_tasks = gpu_layers.saturating_sub(1);
-        let total_cpu_tasks = P::K + offload_leaf_groups + gpu_wots_tasks + cache_depth;
+        // Split 128s FORS (height 12, 14 trees) into 112 height-9 subtrees for balanced multi-core execution!
+        let fine_fors = P::A == 12 && P::K == 14;
+        let fors_tasks = if fine_fors { P::K * 8 } else { P::K };
+
+        // Layers whose signing leaf was computed on GPU (excluding layer 0, which uses wots_sign_fast)
+        // need a CPU WOTS+ table.
+        let split_target_on_gpu = has_split
+            && gpu_full_layers > 0
+            && (layer_leaves[gpu_full_layers] as usize) < split_leaves;
+        let gpu_wots_tasks = gpu_full_layers.saturating_sub(1) + usize::from(split_target_on_gpu);
+        let total_cpu_tasks = fors_tasks + cpu_leaf_groups + gpu_wots_tasks + cache_depth;
 
         pool.run_tasks(total_cpu_tasks, &|tid| {
-            if tid < P::K {
-                let t = tid;
-                let (sk_val, auth, root) = sk.ctx.fors_tree_stack(
-                    sk.sk_seed, [ap[0], ap[1], ap[2]], [at[0], at[1], at[2]], P::A, (t as u32) << P::A, fors_indices[t],
-                );
-                unsafe {
-                    *fors_sks_p.ptr().add(t) = sk_val;
-                    *fors_roots_p.ptr().add(t) = root;
-                    let dst = fors_auths_p.ptr().add(t * P::A);
-                    ptr::copy_nonoverlapping(auth.as_ptr(), dst, P::A);
+            if tid < fors_tasks {
+                if fine_fors {
+                    let t = tid / 8;
+                    let s = tid % 8;
+                    let fi = fors_indices[t];
+                    let target_sub = (fi >> 9) as usize;
+                    let sub_base = ((t as u32) << 12) + ((s as u32) << 9);
+                    let local_t = if s == target_sub { fi & 511 } else { 0 };
+                    let (sk_val, sub_auth, root) = sk.ctx.fors_tree_stack(
+                        sk.sk_seed,
+                        [ap[0], ap[1], ap[2]],
+                        [at[0], at[1], at[2]],
+                        9,
+                        sub_base,
+                        local_t,
+                    );
+                    unsafe {
+                        *fors_subroots_p.ptr().add(t * 8 + s) = root;
+                        if s == target_sub {
+                            *fors_sks_p.ptr().add(t) = sk_val;
+                            let dst = fors_auths_p.ptr().add(t * 12);
+                            ptr::copy_nonoverlapping(sub_auth.as_ptr(), dst, 9);
+                        }
+                    }
+                } else {
+                    let t = tid;
+                    let (sk_val, auth, root) = sk.ctx.fors_tree_stack(
+                        sk.sk_seed,
+                        [ap[0], ap[1], ap[2]],
+                        [at[0], at[1], at[2]],
+                        P::A,
+                        (t as u32) << P::A,
+                        fors_indices[t],
+                    );
+                    unsafe {
+                        *fors_sks_p.ptr().add(t) = sk_val;
+                        *fors_roots_p.ptr().add(t) = root;
+                        let dst = fors_auths_p.ptr().add(t * P::A);
+                        ptr::copy_nonoverlapping(auth.as_ptr(), dst, P::A);
+                    }
                 }
-            } else if tid < P::K + offload_leaf_groups {
-                let g = tid - P::K;
-                let groups_per_layer = P::XMSS_LEAVES / 8;
-                let off_i = g / groups_per_layer;
-                let j = gpu_layers + off_i;
-                let base_leaf = (g % groups_per_layer) * 8;
+            } else if tid < fors_tasks + cpu_leaf_groups {
+                let g = tid - fors_tasks;
+                let global_leaf = gpu_total_leaves + g * 8;
+                let j = global_leaf / P::XMSS_LEAVES;
+                let base_leaf = global_leaf % P::XMSS_LEAVES;
+                let off_i = j - gpu_full_layers;
                 let leaf_j = layer_leaves[j] as usize;
                 let tree_j = layer_trees[j];
                 let res = if leaf_j >= base_leaf && leaf_j < base_leaf + 8 {
                     let tbl = unsafe { &mut *wots_tables_p.ptr().add(j) };
-                    sk.ctx.wots_pkgen_8leaves(sk.sk_seed, j as u8, tree_j, base_leaf as u32, Some((leaf_j - base_leaf, tbl)))
+                    sk.ctx.wots_pkgen_8leaves(
+                        sk.sk_seed,
+                        j as u8,
+                        tree_j,
+                        base_leaf as u32,
+                        Some((leaf_j - base_leaf, tbl)),
+                    )
                 } else {
                     sk.ctx.wots_pkgen_8leaves(sk.sk_seed, j as u8, tree_j, base_leaf as u32, None)
                 };
@@ -1603,12 +1696,12 @@ impl RocmShakeEngine {
                     let dst = cpu_leaves_p.ptr().add(off_i * P::XMSS_LEAVES + base_leaf);
                     ptr::copy_nonoverlapping(res.as_ptr(), dst, 8);
                 }
-            } else if tid < P::K + offload_leaf_groups + gpu_wots_tasks {
-                let j = (tid - P::K - offload_leaf_groups) + 1;
+            } else if tid < fors_tasks + cpu_leaf_groups + gpu_wots_tasks {
+                let j = (tid - fors_tasks - cpu_leaf_groups) + 1;
                 let tbl = sk.ctx.wots_chain_table(sk.sk_seed, j as u8, layer_trees[j], layer_leaves[j]);
                 unsafe { *wots_tables_p.ptr().add(j) = tbl; }
             } else {
-                let ci = tid - P::K - offload_leaf_groups - gpu_wots_tasks;
+                let ci = tid - fors_tasks - cpu_leaf_groups - gpu_wots_tasks;
                 let j = active_layers + ci;
                 if ci == 0 {
                     let tbl = sk.ctx.wots_chain_table(sk.sk_seed, j as u8, layer_trees[j], layer_leaves[j]);
@@ -1623,90 +1716,141 @@ impl RocmShakeEngine {
             }
         });
 
+        // Merge top 3 FORS levels for fine-grained 128s subtrees (14 * 7 = 98 hashes, ~4 us).
+        if fine_fors {
+            let at02 = [at[0], at[1], at[2]];
+            for t in 0..14usize {
+                let mut nodes = [[0u64; 2]; 8];
+                nodes.copy_from_slice(&fors_subroots[t * 8..t * 8 + 8]);
+                let mut idx = (fors_indices[t] >> 9) as usize;
+                let mut level_base = (t as u32) << 3;
+                let mut width = 8usize;
+                for h in 10..=12usize {
+                    fors_auths[t * 12 + (h - 1)] = nodes[idx ^ 1];
+                    let next_len = width >> 1;
+                    level_base >>= 1;
+                    for p in 0..next_len {
+                        nodes[p] = sk.ctx.hash_h(at02, h as u32, level_base + p as u32, nodes[2 * p], nodes[2 * p + 1]);
+                    }
+                    width = next_len;
+                    idx >>= 1;
+                }
+                fors_roots[t] = nodes[0];
+            }
+        }
+
         let pk_fors = sk.ctx.hash_tl_nodes(
             shake_adrs_lanes(0, idx_tree, ADRS_FORS_ROOTS, idx_leaf, 0, 0),
             &fors_roots[..P::K],
         );
-        let wots0 = if gpu_layers > 0 {
+        let use_wots0_fast = (layer_leaves[0] as usize) < gpu_total_leaves;
+        let wots0 = if use_wots0_fast {
             let lens0 = wots_lengths_shake(pk_fors);
             Some(sk.ctx.wots_sign_fast(sk.sk_seed, &lens0, 0, layer_trees[0], layer_leaves[0]))
         } else {
             None
         };
 
+        // Reduce FULL CPU layers BEFORE GPU sync using zero-alloc 8-way AVX-512 Merkle!
         let mut cpu_roots = [[0u64; 2]; 24];
         let mut cpu_auths = [[0u64; 2]; 24 * 9];
-        for off_i in 0..cpu_offload_layers {
-            let j = gpu_layers + off_i;
-            let at = shake_adrs_lanes(j as u8, layer_trees[j], ADRS_TREE, 0, 0, 0);
-            let adrs02 = [at[0], at[1], at[2]];
-            let mut lvl = cpu_layer_leaves[off_i * P::XMSS_LEAVES..(off_i + 1) * P::XMSS_LEAVES].to_vec();
-            let mut idx = layer_leaves[j] as usize;
-            for h in 1..=P::HP {
-                cpu_auths[off_i * P::HP + (h - 1)] = lvl[idx ^ 1];
-                let next_len = lvl.len() / 2;
-                let mut next = vec![[0u64; 2]; next_len];
-                for p in 0..next_len {
-                    next[p] = sk.ctx.hash_h(adrs02, h as u32, p as u32, lvl[2 * p], lvl[2 * p + 1]);
-                }
-                lvl = next;
-                idx >>= 1;
-            }
-            cpu_roots[off_i] = lvl[0];
+        let first_full_cpu = usize::from(has_split);
+        for off_i in first_full_cpu..cpu_layer_count {
+            let j = gpu_full_layers + off_i;
+            let at_l = shake_adrs_lanes(j as u8, layer_trees[j], ADRS_TREE, 0, 0, 0);
+            let adrs02 = [at_l[0], at_l[1], at_l[2]];
+            let leaf_slice = &mut cpu_layer_leaves[off_i * P::XMSS_LEAVES..(off_i + 1) * P::XMSS_LEAVES];
+            let auth_slice = &mut cpu_auths[off_i * P::HP..(off_i + 1) * P::HP];
+            cpu_roots[off_i] = sk.ctx.xmss_merkle_inplace(
+                adrs02,
+                P::HP,
+                layer_leaves[j] as usize,
+                leaf_slice,
+                auth_slice,
+            );
         }
 
-        if gpu_layers > 0 {
+        if gpu_total_leaves > 0 {
             self.api.sync(self.stream);
         }
 
-        let gpu_roots = unsafe { core::slice::from_raw_parts(self.buf_xmss_roots as *const ShakeNode, gpu_layers) };
-        let gpu_auths = unsafe { core::slice::from_raw_parts(self.buf_xmss_auths as *const ShakeNode, gpu_layers * P::HP) };
+        // Complete the fractional split layer (if any) using GPU's lower leaves + CPU's upper leaves.
+        if has_split {
+            let j = gpu_full_layers;
+            let gpu_split_src = unsafe {
+                core::slice::from_raw_parts(
+                    (self.buf_xmss_leaves as *const ShakeNode).add(gpu_full_layers * P::XMSS_LEAVES),
+                    split_leaves,
+                )
+            };
+            cpu_layer_leaves[..split_leaves].copy_from_slice(gpu_split_src);
+            let at_l = shake_adrs_lanes(j as u8, layer_trees[j], ADRS_TREE, 0, 0, 0);
+            let adrs02 = [at_l[0], at_l[1], at_l[2]];
+            cpu_roots[0] = sk.ctx.xmss_merkle_inplace(
+                adrs02,
+                P::HP,
+                layer_leaves[j] as usize,
+                &mut cpu_layer_leaves[..P::XMSS_LEAVES],
+                &mut cpu_auths[..P::HP],
+            );
+        }
 
-        let mut sig = Vec::with_capacity(P::SIG_LEN);
-        sig.extend_from_slice(&r);
+        let gpu_roots = unsafe { core::slice::from_raw_parts(self.buf_xmss_roots as *const ShakeNode, gpu_full_layers) };
+        let gpu_auths = unsafe { core::slice::from_raw_parts(self.buf_xmss_auths as *const ShakeNode, gpu_full_layers * P::HP) };
+
+        let mut pos = 0usize;
+        out[pos..pos + N].copy_from_slice(&r);
+        pos += N;
         for t in 0..P::K {
-            sig.extend_from_slice(&shake_node_to_bytes(fors_sks[t]));
+            out[pos..pos + N].copy_from_slice(&shake_node_to_bytes(fors_sks[t]));
+            pos += N;
             for k in 0..P::A {
-                sig.extend_from_slice(&shake_node_to_bytes(fors_auths[t * P::A + k]));
+                out[pos..pos + N].copy_from_slice(&shake_node_to_bytes(fors_auths[t * P::A + k]));
+                pos += N;
             }
         }
         let mut cur_msg = pk_fors;
         for j in 0..P::D {
-            if j == 0 && gpu_layers > 0 {
+            if j == 0 && use_wots0_fast {
                 for n in wots0.unwrap() {
-                    sig.extend_from_slice(&shake_node_to_bytes(n));
+                    out[pos..pos + N].copy_from_slice(&shake_node_to_bytes(n));
+                    pos += N;
                 }
             } else if j <= active_layers {
                 let lens = wots_lengths_shake(cur_msg);
                 for c in 0..LEN {
-                    sig.extend_from_slice(&shake_node_to_bytes(wots_tables[j][c][lens[c] as usize]));
+                    out[pos..pos + N].copy_from_slice(&shake_node_to_bytes(wots_tables[j][c][lens[c] as usize]));
+                    pos += N;
                 }
             } else {
                 let ci = j - active_layers;
                 for n in cached_wots_sigs[ci] {
-                    sig.extend_from_slice(&shake_node_to_bytes(n));
+                    out[pos..pos + N].copy_from_slice(&shake_node_to_bytes(n));
+                    pos += N;
                 }
             }
 
-            if j < gpu_layers {
+            if j < gpu_full_layers {
                 for k in 0..P::HP {
-                    sig.extend_from_slice(&shake_node_to_bytes(gpu_auths[j * P::HP + k]));
+                    out[pos..pos + N].copy_from_slice(&shake_node_to_bytes(gpu_auths[j * P::HP + k]));
+                    pos += N;
                 }
                 cur_msg = gpu_roots[j];
             } else if j < active_layers {
-                let off_i = j - gpu_layers;
+                let off_i = j - gpu_full_layers;
                 for k in 0..P::HP {
-                    sig.extend_from_slice(&shake_node_to_bytes(cpu_auths[off_i * P::HP + k]));
+                    out[pos..pos + N].copy_from_slice(&shake_node_to_bytes(cpu_auths[off_i * P::HP + k]));
+                    pos += N;
                 }
                 cur_msg = cpu_roots[off_i];
             } else {
                 let c_ref = cache.unwrap();
-                c_ref.write_auth_path(j, layer_trees[j], layer_leaves[j], &mut sig);
+                pos += c_ref.write_auth_path_slice(j, layer_trees[j], layer_leaves[j], &mut out[pos..]);
                 cur_msg = c_ref.root(j, layer_trees[j]);
             }
         }
-        debug_assert_eq!(sig.len(), P::SIG_LEN);
-        sig
+        debug_assert_eq!(pos, P::SIG_LEN);
+        pos
     }
 
     pub fn sign_batch<P: Sha2Cat1Params>(
@@ -1766,6 +1910,8 @@ impl RocmShakeEngine {
                         rc_bi: KECCAK_RC_BI,
                         pk_seed_bi: pk_bi,
                         sk_seed_bi: sk_bi,
+                        gpu_total_leaves: (gpu_layers * P::XMSS_LEAVES) as u32,
+                        _pad: 0,
                     };
                     unsafe { ptr::write(params_dst.add(bi), gp); }
                 }
@@ -1917,19 +2063,20 @@ impl RocmShakeEngine {
                     let at = shake_adrs_lanes(j as u8, lt[j], ADRS_TREE, 0, 0, 0);
                     let adrs02 = [at[0], at[1], at[2]];
                     let start = t * P::XMSS_LEAVES;
-                    let mut lvl = cpu_leaves[start..start + P::XMSS_LEAVES].to_vec();
-                    let mut idx = ll[j] as usize;
-                    for h in 1..=P::HP {
-                        unsafe { *cpu_auths_p.ptr().add(t * P::HP + (h - 1)) = lvl[idx ^ 1]; }
-                        let next_len = lvl.len() / 2;
-                        let mut next = vec![[0u64; 2]; next_len];
-                        for p in 0..next_len {
-                            next[p] = sk.ctx.hash_h(adrs02, h as u32, p as u32, lvl[2 * p], lvl[2 * p + 1]);
-                        }
-                        lvl = next;
-                        idx >>= 1;
+                    let mut lvl = [[0u64; 2]; 512];
+                    lvl[..P::XMSS_LEAVES].copy_from_slice(&cpu_leaves[start..start + P::XMSS_LEAVES]);
+                    let mut auth_buf = [[0u64; 2]; 9];
+                    let root = sk.ctx.xmss_merkle_inplace(
+                        adrs02,
+                        P::HP,
+                        ll[j] as usize,
+                        &mut lvl[..P::XMSS_LEAVES],
+                        &mut auth_buf[..P::HP],
+                    );
+                    unsafe {
+                        ptr::copy_nonoverlapping(auth_buf.as_ptr(), cpu_auths_p.ptr().add(t * P::HP), P::HP);
+                        *cpu_roots_p.ptr().add(t) = root;
                     }
-                    unsafe { *cpu_roots_p.ptr().add(t) = lvl[0]; }
                 }
             });
 

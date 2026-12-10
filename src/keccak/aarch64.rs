@@ -1440,6 +1440,30 @@
             }
         }
 
+        /// Zero-allocation in-place XMSS Merkle reduction.
+        pub fn xmss_merkle_inplace(
+            &self,
+            adrs02: [u64; 3],
+            hp: usize,
+            target_leaf: usize,
+            leaves: &mut [ShakeNode],
+            auth_out: &mut [ShakeNode],
+        ) -> ShakeNode {
+            let mut width = leaves.len();
+            let mut idx = target_leaf;
+            for (h_idx, slot) in auth_out.iter_mut().enumerate().take(hp) {
+                *slot = leaves[idx ^ 1];
+                let next_len = width >> 1;
+                let h = (h_idx + 1) as u32;
+                for p in 0..next_len {
+                    leaves[p] = self.hash_h(adrs02, h, p as u32, leaves[2 * p], leaves[2 * p + 1]);
+                }
+                width = next_len;
+                idx >>= 1;
+            }
+            leaves[0]
+        }
+
         #[target_feature(enable = "sha3")]
         unsafe fn fors_tree_stack_sha3(
             &self,

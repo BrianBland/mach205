@@ -876,6 +876,125 @@ impl ShakeContext {
     }
 
     #[target_feature(enable = "avx512f")]
+    unsafe fn fors_subtree_le9_avx512(
+        &self,
+        sk_seed: ShakeNode,
+        adrs_prf: [u64; 3],
+        adrs_tree: [u64; 3],
+        height: usize,
+        base_idx: u32,
+        target_local: Option<u32>,
+    ) -> (ShakeNode, [ShakeNode; 12], ShakeNode) {
+        unsafe {
+            let num_leaves = 1usize << height;
+            debug_assert!(num_leaves <= 512);
+            let mut target_sk = [0u64; 2];
+            let mut auth = [[0u64; 2]; 12];
+
+            let v_prf_a2 = _mm512_set1_epi64(adrs_prf[2] as i64);
+            let v_tree_a2 = _mm512_set1_epi64(adrs_tree[2] as i64);
+            let v_sk0 = _mm512_set1_epi64(sk_seed[0] as i64);
+            let v_sk1 = _mm512_set1_epi64(sk_seed[1] as i64);
+
+            let mut level = [[0u64; 2]; 512];
+            let mut tmp8 = [[0u64; 2]; 8];
+            let target_global = target_local.map(|t| base_idx + t);
+
+            // Height 0: 100% 8-way AVX-512 leaf PRF + F into L1d-resident 8 KB stack buffer.
+            let mut base = 0usize;
+            while base < num_leaves {
+                let idx0 = base_idx + base as u32;
+                let mut a3_arr = [0u64; 8];
+                for (l, slot) in a3_arr.iter_mut().enumerate() {
+                    *slot = ((idx0 + l as u32).swap_bytes() as u64) << 32;
+                }
+                let a3 = _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i);
+                let (sk0, sk1) = hash_f_8way_avx512(
+                    self.pk_seed,
+                    adrs_prf[0],
+                    adrs_prf[1],
+                    v_prf_a2,
+                    a3,
+                    v_sk0,
+                    v_sk1,
+                );
+                if let Some(tg) = target_global
+                    && tg >= idx0
+                    && tg < idx0 + 8
+                {
+                    store_8_shake(sk0, sk1, &mut tmp8);
+                    target_sk = tmp8[(tg - idx0) as usize];
+                }
+                let (lv0, lv1) = hash_f_8way_avx512(
+                    self.pk_seed,
+                    adrs_tree[0],
+                    adrs_tree[1],
+                    v_tree_a2,
+                    a3,
+                    sk0,
+                    sk1,
+                );
+                store_8_shake(lv0, lv1, &mut tmp8);
+                level[base..base + 8].copy_from_slice(&tmp8);
+                base += 8;
+            }
+
+            // Bottom-up 8-way AVX-512 Merkle reduction in-place (99.5% full 8-way lanes!).
+            let mut width = num_leaves;
+            let mut level_base = base_idx;
+            let mut idx_opt = target_local.map(|t| t as usize);
+            let mut lefts = [[0u64; 2]; 8];
+            let mut rights = [[0u64; 2]; 8];
+            let mut a3_arr = [0u64; 8];
+            for h in 1..=height {
+                if let Some(ref mut idx) = idx_opt {
+                    auth[h - 1] = level[*idx ^ 1];
+                    *idx >>= 1;
+                }
+                let next_len = width >> 1;
+                level_base >>= 1;
+                let h_sw = (h as u32).swap_bytes() as u64;
+                if next_len >= 8 {
+                    let mut p = 0usize;
+                    while p < next_len {
+                        for l in 0..8 {
+                            a3_arr[l] = h_sw | (((level_base + (p + l) as u32).swap_bytes() as u64) << 32);
+                            lefts[l] = level[2 * (p + l)];
+                            rights[l] = level[2 * (p + l) + 1];
+                        }
+                        let (lv0, lv1) = load_8_shake(&lefts);
+                        let (rv0, rv1) = load_8_shake(&rights);
+                        let (o0, o1) = hash_h_8way_avx512(
+                            self.pk_seed,
+                            adrs_tree,
+                            _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i),
+                            lv0,
+                            lv1,
+                            rv0,
+                            rv1,
+                        );
+                        store_8_shake(o0, o1, &mut tmp8);
+                        level[p..p + 8].copy_from_slice(&tmp8);
+                        p += 8;
+                    }
+                } else {
+                    for p in 0..next_len {
+                        level[p] = self.hash_h(
+                            adrs_tree,
+                            h as u32,
+                            level_base + p as u32,
+                            level[2 * p],
+                            level[2 * p + 1],
+                        );
+                    }
+                }
+                width = next_len;
+            }
+            (target_sk, auth, level[0])
+        }
+    }
+
+    #[target_feature(enable = "avx512f")]
     unsafe fn fors_tree_stack_avx512(
         &self,
         sk_seed: ShakeNode,
@@ -886,154 +1005,145 @@ impl ShakeContext {
         target_local: u32,
     ) -> (ShakeNode, [ShakeNode; 12], ShakeNode) {
         unsafe {
-            let num_leaves = 1usize << height;
-            let target_global = base_idx + target_local;
-            let target_u = target_local as usize;
+            if height <= 9 {
+                return self.fors_subtree_le9_avx512(
+                    sk_seed,
+                    adrs_prf,
+                    adrs_tree,
+                    height,
+                    base_idx,
+                    Some(target_local),
+                );
+            }
+            // Decompose height > 9 (e.g., 12 -> 8 subtrees of height 9) so every subtree stays in 8 KB L1d
+            // and runs 99.5% pure 8-way AVX-512!
+            let top_h = height - 9;
+            let num_subs = 1usize << top_h;
+            let target_sub = (target_local >> 9) as usize;
+            let target_in_sub = target_local & 511;
             let mut target_sk = [0u64; 2];
             let mut auth = [[0u64; 2]; 12];
-
-            let v_prf_a2 = _mm512_set1_epi64(adrs_prf[2] as i64);
-            let v_tree_a2 = _mm512_set1_epi64(adrs_tree[2] as i64);
-            let v_sk0 = _mm512_set1_epi64(sk_seed[0] as i64);
-            let v_sk1 = _mm512_set1_epi64(sk_seed[1] as i64);
-
-            let mut stack_node = [[0u64; 2]; 13];
-            let mut stack_h = [0usize; 13];
-            let mut sp = 0usize;
-
-            let mut l0 = [[0u64; 2]; 16];
-            let mut l1 = [[0u64; 2]; 8];
-            let mut l2 = [[0u64; 2]; 8];
-            let mut tmp8 = [[0u64; 2]; 8];
-
-            let mut base = 0usize;
-            while base < num_leaves {
-                for half in 0..2usize {
-                    let idx0 = base_idx + (base + half * 8) as u32;
-                    let mut a3_arr = [0u64; 8];
-                    for (l, slot) in a3_arr.iter_mut().enumerate() {
-                        *slot = ((idx0 + l as u32).swap_bytes() as u64) << 32;
-                    }
-                    let a3 = _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i);
-                    let (sk0, sk1) = hash_f_8way_avx512(
-                        self.pk_seed,
-                        adrs_prf[0],
-                        adrs_prf[1],
-                        v_prf_a2,
-                        a3,
-                        v_sk0,
-                        v_sk1,
-                    );
-                    if target_global >= idx0 && target_global < idx0 + 8 {
-                        store_8_shake(sk0, sk1, &mut tmp8);
-                        target_sk = tmp8[(target_global - idx0) as usize];
-                    }
-                    let (lv0, lv1) = hash_f_8way_avx512(
-                        self.pk_seed,
-                        adrs_tree[0],
-                        adrs_tree[1],
-                        v_tree_a2,
-                        a3,
-                        sk0,
-                        sk1,
-                    );
-                    store_8_shake(lv0, lv1, &mut tmp8);
-                    l0[half * 8..half * 8 + 8].copy_from_slice(&tmp8);
-                }
-                if (target_u ^ 1) >= base && (target_u ^ 1) < base + 16 {
-                    auth[0] = l0[(target_u ^ 1) - base];
-                }
-
-                // Height 1: 16 -> 8 in ONE 8-way AVX-512 H call!
-                let h1_base = (base_idx + base as u32) >> 1;
-                let h1_sw = 1u32.swap_bytes() as u64;
-                let mut a3_arr = [0u64; 8];
-                let mut lefts = [[0u64; 2]; 8];
-                let mut rights = [[0u64; 2]; 8];
-                for p in 0..8 {
-                    a3_arr[p] = h1_sw | (((h1_base + p as u32).swap_bytes() as u64) << 32);
-                    lefts[p] = l0[2 * p];
-                    rights[p] = l0[2 * p + 1];
-                }
-                let (lv0, lv1) = load_8_shake(&lefts);
-                let (rv0, rv1) = load_8_shake(&rights);
-                let (o0, o1) = hash_h_8way_avx512(
-                    self.pk_seed,
+            let mut sub_roots = [[0u64; 2]; 8];
+            for (s, slot) in sub_roots.iter_mut().enumerate().take(num_subs) {
+                let tgt = if s == target_sub { Some(target_in_sub) } else { None };
+                let (sk, sub_auth, root) = self.fors_subtree_le9_avx512(
+                    sk_seed,
+                    adrs_prf,
                     adrs_tree,
-                    _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i),
-                    lv0,
-                    lv1,
-                    rv0,
-                    rv1,
+                    9,
+                    base_idx + ((s as u32) << 9),
+                    tgt,
                 );
-                store_8_shake(o0, o1, &mut l1);
-                let t1_sib = (target_u >> 1) ^ 1;
-                if t1_sib >= (base >> 1) && t1_sib < (base >> 1) + 8 {
-                    auth[1] = l1[t1_sib - (base >> 1)];
+                if s == target_sub {
+                    target_sk = sk;
+                    auth[..9].copy_from_slice(&sub_auth[..9]);
                 }
-
-                // Height 2: 8 -> 4 in ONE AVX-512 H call (4 lanes)
-                let h2_base = (base_idx + base as u32) >> 2;
-                let h2_sw = 2u32.swap_bytes() as u64;
-                for p in 0..4 {
-                    a3_arr[p] = h2_sw | (((h2_base + p as u32).swap_bytes() as u64) << 32);
-                    lefts[p] = l1[2 * p];
-                    rights[p] = l1[2 * p + 1];
-                }
-                let (lv0, lv1) = load_8_shake(&lefts);
-                let (rv0, rv1) = load_8_shake(&rights);
-                let (o0, o1) = hash_h_8way_avx512(
-                    self.pk_seed,
-                    adrs_tree,
-                    _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i),
-                    lv0,
-                    lv1,
-                    rv0,
-                    rv1,
-                );
-                store_8_shake(o0, o1, &mut l2);
-                let t2_sib = (target_u >> 2) ^ 1;
-                if t2_sib >= (base >> 2) && t2_sib < (base >> 2) + 4 {
-                    auth[2] = l2[t2_sib - (base >> 2)];
-                }
-
-                // Height 3: 4 -> 2, Height 4: 2 -> 1
-                let h3_base = (base_idx + base as u32) >> 3;
-                let n3_0 = self.hash_h(adrs_tree, 3, h3_base, l2[0], l2[1]);
-                let n3_1 = self.hash_h(adrs_tree, 3, h3_base + 1, l2[2], l2[3]);
-                let t3_sib = (target_u >> 3) ^ 1;
-                if t3_sib == (base >> 3) {
-                    auth[3] = n3_0;
-                } else if t3_sib == (base >> 3) + 1 {
-                    auth[3] = n3_1;
-                }
-
-                let h4_idx = (base_idx + base as u32) >> 4;
-                let mut cur = self.hash_h(adrs_tree, 4, h4_idx, n3_0, n3_1);
-                let mut cur_h = 4usize;
-                let mut cur_local = base >> 4;
-                if cur_local == ((target_u >> 4) ^ 1) {
-                    auth[4] = cur;
-                }
-
-                while sp > 0 && stack_h[sp - 1] == cur_h {
-                    sp -= 1;
-                    let left = stack_node[sp];
-                    cur_h += 1;
-                    cur_local >>= 1;
-                    let global_idx = (base_idx >> cur_h) + cur_local as u32;
-                    cur = self.hash_h(adrs_tree, cur_h as u32, global_idx, left, cur);
-                    if cur_h < height && cur_local == ((target_u >> cur_h) ^ 1) {
-                        auth[cur_h] = cur;
-                    }
-                }
-                stack_node[sp] = cur;
-                stack_h[sp] = cur_h;
-                sp += 1;
-
-                base += 16;
+                *slot = root;
             }
-            (target_sk, auth, stack_node[0])
+            let mut width = num_subs;
+            let mut idx = target_sub;
+            let mut level_base = base_idx >> 9;
+            for h in 10..=height {
+                auth[h - 1] = sub_roots[idx ^ 1];
+                let next_len = width >> 1;
+                level_base >>= 1;
+                for p in 0..next_len {
+                    sub_roots[p] = self.hash_h(
+                        adrs_tree,
+                        h as u32,
+                        level_base + p as u32,
+                        sub_roots[2 * p],
+                        sub_roots[2 * p + 1],
+                    );
+                }
+                width = next_len;
+                idx >>= 1;
+            }
+            (target_sk, auth, sub_roots[0])
+        }
+    }
+
+    /// Zero-allocation in-place 8-way AVX-512 XMSS Merkle reduction.
+    pub fn xmss_merkle_inplace(
+        &self,
+        adrs02: [u64; 3],
+        hp: usize,
+        target_leaf: usize,
+        leaves: &mut [ShakeNode],
+        auth_out: &mut [ShakeNode],
+    ) -> ShakeNode {
+        if std::is_x86_feature_detected!("avx512f") {
+            unsafe { self.xmss_merkle_inplace_avx512(adrs02, hp, target_leaf, leaves, auth_out) }
+        } else {
+            let mut width = leaves.len();
+            let mut idx = target_leaf;
+            for (h_idx, slot) in auth_out.iter_mut().enumerate().take(hp) {
+                *slot = leaves[idx ^ 1];
+                let next_len = width >> 1;
+                let h = (h_idx + 1) as u32;
+                for p in 0..next_len {
+                    leaves[p] = self.hash_h(adrs02, h, p as u32, leaves[2 * p], leaves[2 * p + 1]);
+                }
+                width = next_len;
+                idx >>= 1;
+            }
+            leaves[0]
+        }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    unsafe fn xmss_merkle_inplace_avx512(
+        &self,
+        adrs02: [u64; 3],
+        hp: usize,
+        target_leaf: usize,
+        leaves: &mut [ShakeNode],
+        auth_out: &mut [ShakeNode],
+    ) -> ShakeNode {
+        unsafe {
+            let mut width = leaves.len();
+            let mut idx = target_leaf;
+            let mut lefts = [[0u64; 2]; 8];
+            let mut rights = [[0u64; 2]; 8];
+            let mut a3_arr = [0u64; 8];
+            let mut tmp8 = [[0u64; 2]; 8];
+            for (h_idx, slot) in auth_out.iter_mut().enumerate().take(hp) {
+                *slot = leaves[idx ^ 1];
+                let next_len = width >> 1;
+                let h = (h_idx + 1) as u32;
+                let h_sw = h.swap_bytes() as u64;
+                if next_len >= 8 {
+                    let mut p = 0usize;
+                    while p < next_len {
+                        for l in 0..8 {
+                            a3_arr[l] = h_sw | ((((p + l) as u32).swap_bytes() as u64) << 32);
+                            lefts[l] = leaves[2 * (p + l)];
+                            rights[l] = leaves[2 * (p + l) + 1];
+                        }
+                        let (lv0, lv1) = load_8_shake(&lefts);
+                        let (rv0, rv1) = load_8_shake(&rights);
+                        let (o0, o1) = hash_h_8way_avx512(
+                            self.pk_seed,
+                            adrs02,
+                            _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i),
+                            lv0,
+                            lv1,
+                            rv0,
+                            rv1,
+                        );
+                        store_8_shake(o0, o1, &mut tmp8);
+                        leaves[p..p + 8].copy_from_slice(&tmp8);
+                        p += 8;
+                    }
+                } else {
+                    for p in 0..next_len {
+                        leaves[p] = self.hash_h(adrs02, h, p as u32, leaves[2 * p], leaves[2 * p + 1]);
+                    }
+                }
+                width = next_len;
+                idx >>= 1;
+            }
+            leaves[0]
         }
     }
 

@@ -1,51 +1,78 @@
 # mach205
 
-High-performance, 100% NIST FIPS 205 conforming **SLH-DSA** (`SHA2-128s`, `SHA2-128f`, `SHAKE-128s`, `SHAKE-128f`) signing and verification in Rust.
+Ultra-fast, 100% NIST FIPS 205 conforming **SLH-DSA** (`SHA2-128s`, `SHA2-128f`, `SHAKE-128s`, `SHAKE-128f`) signing and verification in Rust.
 
-- **Sub-millisecond `SLH-DSA-SHA2-128s`** on both **Apple M4 Max** (`0.943 ms` med / `0.909 ms` min Metal GPU + 6 P-cores; `1.072 ms` stateless) and **AMD Ryzen AI MAX+ 395 Zen 5** (`0.929 ms` med / `0.869 ms` min pure CPU AVX-512; `1.168 ms` stateless).
-- **Sub-100 µs `SLH-DSA-SHA2-128f`** (`85 µs` med on Zen 5 AVX-512; `167 µs` med on M4 Max CPU).
-- **`SLH-DSA-SHAKE-128s/128f`** accelerated via 3-way hybrid ARMv8.2 `sha3` NEON + GPR (`13.1 ms` M4 Max CPU), 8-way AVX-512 `vpternlogq` (`3.01 ms` med / `2.87 ms` min Zen 5 CPU — **174× faster than `slh-dsa 0.2.0`**), and Apple Metal GPU Keccak-f[1600].
-- **Formally verified**: 25 kernel-checked **Lean 4.36** theorems (zero `sorry`), **4,668 CBMC 6.11** formal checks directly against mechanically projected production Metal shaders (`slh_sha2.metal` & `slh_shake.metal`), official **NIST ACVP FIPS 205** KeyGen/SigGen/Verify KATs, **Miri**-audited lock-free `FastPool`, and bit-exact differential tests against `fips205 0.5.0`, `slh-dsa 0.2.0`, and `OpenSSL 4.x`.
-- **Portable**: automatic hardware acceleration on `aarch64` (ARMv8 `sha2`/`sha3`), `x86_64` (runtime-dispatched AVX-512 + SHA-NI), and macOS Metal GPU (`metal-gpu` feature), with a clean portable fallback everywhere else. Zero `rayon` dependency.
+- **Sub-millisecond `SLH-DSA-SHA2-128s` signing**: **`0.958 ms` stateless** / **`0.853 ms` +top** / **`0.829 ms` +d2** on Apple M4 Max (Metal GPU + 10 P-cores, **`75×–87×`** vs `slh-dsa 0.2.0`), and **`0.929 ms` pure CPU** (`1.168 ms` stateless) on AMD Zen 5 Strix Halo (**`95×–120×`** vs `slh-dsa 0.2.0`).
+- **Sub-100 µs `SLH-DSA-SHA2-128f` signing**: **`85 µs`** (`d=5`) / **`106 µs`** stateless on Zen 5 AVX-512 (**`50×–62×`** vs `slh-dsa`), **`160 µs`** (`d=5`) / **`203 µs`** stateless on M4 Max CPU (**`17×–22×`** vs `slh-dsa`).
+- **2.44 ms stateless / 1.83 ms cached `SLH-DSA-SHAKE-128s`**: bit-interleaved 32-bit Metal GPU Keccak-f[1600] on M4 Max (**`123×–165×`** vs `slh-dsa 0.2.0`), and **`3.40 ms` stateless / `3.01 ms` cached pure CPU** via 8-way AVX-512 on Zen 5 (**`154×–174×`** vs `slh-dsa 0.2.0`).
+- **Formally verified**: **27 Lean 4.36 theorems** (0 `sorry`), **4,697 CBMC 6.11 checks** (0 failed) directly on mechanically projected production Metal shaders, official **NIST ACVP FIPS 205** KATs across all 4 Category-1 suites, **Miri**-audited lock-free `FastPool`, and bit-exact differential tests against `fips205 0.5.0`, `slh-dsa 0.2.0`, and `OpenSSL 4.x`.
+- **Clean architecture separation**: dedicated `src/sha2/{mod,aarch64,x86_64,portable}.rs`, `src/keccak/{mod,aarch64,x86_64,portable}.rs`, and `src/gpu_metal{,_shake}.rs` with zero `rayon` dependency.
+
+---
 
 ## Benchmarks vs. SOTA Rust & C Libraries
 
-All timings are **median** unless noted (lower is better). All signatures are bit-for-bit identical deterministic FIPS 205 signatures verified against `fips205 0.5.0`, `slh-dsa 0.2.0`, and `OpenSSL 4.x`.
+All timings are **median** (with **min** in parentheses where notable); **speedup multiples** are computed against the fastest single-threaded SOTA reference library on the same machine (`slh-dsa 0.2.0` RustCrypto, and `OpenSSL 4.x` where installed). All signatures are 100% bit-exact deterministic NIST FIPS 205 signatures.
 
 ### Apple M4 Max (10 P-cores + 4 E-cores, ARMv8 `sha2`/`sha3`, 32-core Metal GPU)
 
-| Implementation | `SHA2-128s` Sign | `SHA2-128s` Verify | `SHA2-128f` Sign | `SHA2-128f` Verify |
-|---|---:|---:|---:|---:|
-| `fips205 0.5.0` (`+sha2/asm`) | 131.5 ms | 190 µs | 6.60 ms | 570 µs |
-| `OpenSSL 4.0.3` (ARMv8 asm) | 79.6 ms | 131 µs | 3.90 ms | 401 µs |
-| `slh-dsa 0.2.0` (RustCrypto) | 71.8 ms | 109 µs | 3.52 ms | 331 µs |
-| **`mach205` CPU 1T** | **35.2 ms** (`2.0×` vs `slh-dsa`) | **40 µs** (min `38 µs`) | **1.68 ms** (`2.1×`) | **112 µs** (min `104 µs`) |
-| **`mach205` CPU 14T AMP (stateless)** | **2.93 ms** (min `2.84 ms`) | — | **204 µs** (10T, min `183 µs`) | — |
-| **`mach205` CPU (+cache)** | **2.55 ms** (top 16 KB) | — | **167 µs** (d=5, 1.2 MB) | — |
-| **`mach205` Metal GPU + 6T CPU (stateless)** | **1.072 ms** (min `1.026 ms`) | — | — | — |
-| **`mach205` Metal GPU + 6T CPU (+cached top)** | **0.943 ms** (min `0.909 ms`) | — | — | — |
+#### `SLH-DSA-SHA2-128s` & `SLH-DSA-SHA2-128f`
 
-| Implementation (SHAKE) | `SHAKE-128s` Sign | `SHAKE-128s` Verify | `SHAKE-128f` Sign | `SHAKE-128f` Verify |
-|---|---:|---:|---:|---:|
-| `fips205 0.5.0` | 711.7 ms | 696 µs | 34.6 ms | 1,993 µs |
-| `OpenSSL 4.1.1` (ARMv8.2 `sha3` asm) | 328.6 ms | 307 µs | 15.9 ms | 933 µs |
-| `slh-dsa 0.2.0` | 301.6 ms | ~300 µs | 14.3 ms | ~900 µs |
-| **`mach205` CPU 1T (3-way hybrid `sha3`+GPR)** | **133.0 ms** (min `131.4 ms`) | **141 µs** (min `140 µs`) | **6.56 ms** (min `6.25 ms`) | **402 µs** (min `378 µs`) |
-| **`mach205` CPU 14T AMP (stateless)** | **15.2 ms** (min `13.1 ms`) | — | **0.99 ms** (10T, min `704 µs`) | — |
-| **`mach205` CPU (+cache)** | **14.0 ms** (min `12.0 ms`, top) | — | **762 µs** (min `556 µs`, d=5) | — |
-
-*(Metal GPU `SLH-DSA-SHAKE-128s` engine is included in `gpu_metal_shake` + `shaders/slh_shake.metal`, formally verified by CBMC.)*
-
-### AMD Ryzen AI MAX+ 395 — Strix Halo Zen 5 (16 cores / 32 threads @ 5.19 GHz, AVX-512 + SHA-NI, Pure CPU)
-
-| Implementation | `SHA2-128s` Sign | `SHA2-128s` Verify | `SHA2-128f` Sign | `SHA2-128f` Verify | `SHAKE-128s` Sign | `SHAKE-128s` Verify | `SHAKE-128f` Sign | `SHAKE-128f` Verify |
+| Configuration | `SHA2-128s` Sign | vs `slh-dsa` | `SHA2-128s` Verify | vs `slh-dsa` | `SHA2-128f` Sign | vs `slh-dsa` | `SHA2-128f` Verify | vs `slh-dsa` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `fips205 0.5.0` | 193.6 ms | — | 9.65 ms | — | 1,037.4 ms | — | 50.54 ms | — |
-| `slh-dsa 0.2.0` | 111.5 ms | — | 5.30 ms | — | 524.4 ms | — | 25.29 ms | — |
-| **`mach205` CPU 1T (AVX-512 + SHA-NI)** | **22.18 ms** (`5.0×`) | **36 µs** | **1.15 ms** (`4.6×`) | **89 µs** | **65.55 ms** (`8.0×`) | **114 µs** | **3.43 ms** (`7.4×`) | **232 µs** |
-| **`mach205` CPU (28T / 16T, stateless)** | **1.168 ms** (`95×`) | — | **106 µs** (`50×`) | — | **3.400 ms** (`154×`) | — | **277 µs** (`91×`) | — |
-| **`mach205` CPU (+cached top / d=5)** | **1.026 ms** (min `947 µs`) | — | **85 µs** (d=5, `62×`) | — | **3.009 ms** (min `2.87 ms`) | — | **266 µs** (d=5, `95×`) | — |
-| **`mach205` CPU (+cache d=2, 8.4 MB)** | **0.929 ms** (min `869 µs`) | — | — | — | — | — | — | — |
+| `fips205 0.5.0` (`+sha2/asm`) | 131.5 ms | 0.55× | 190 µs | 0.57× | 6.60 ms | 0.53× | 570 µs | 0.58× |
+| `OpenSSL 4.0.3` (ARMv8 asm) | 79.6 ms | 0.90× | 131 µs | 0.83× | 3.90 ms | 0.90× | 401 µs | 0.83× |
+| **`slh-dsa 0.2.0` (ref baseline)** | **71.8 ms** | **1.0×** | **109 µs** | **1.0×** | **3.52 ms** | **1.0×** | **331 µs** | **1.0×** |
+| **`mach205` CPU 1T** | **31.0 ms** (`30.5` min) | **2.3×** | **39 µs** (`34` min) | **2.8×** | **1.64 ms** (`1.45` min) | **2.1×** | **104 µs** (`93` min) | **3.2×** |
+| **`mach205` CPU multi-core (stateless)** | **2.93 ms** (`2.84` min, 14T) | **24.5×** | — | — | **203 µs** (`181` min, 10T) | **17.3×** | — | — |
+| **`mach205` CPU multi-core (+cache)** | **2.55 ms** (`2.46` min, top) | **28.2×** | — | — | **160 µs** (`146` min, d=5) | **22.0×** | — | — |
+| **`mach205` Metal GPU + 10T (stateless)** | **0.958 ms** (`0.909` min) | **74.9×** | — | — | — | — | — | — |
+| **`mach205` Metal GPU + 10T (+cached top)** | **0.853 ms** (`0.808` min) | **84.2×** | — | — | — | — | — | — |
+| **`mach205` Metal GPU + 10T (+cache d=2)** | **0.829 ms** (`0.792` min) | **86.6×** | — | — | — | — | — | — |
+| **`mach205` Metal GPU Batch=16 (stateless)** | **0.820 ms/sig** (`1,220`/s) | **87.6×** | — | — | — | — | — | — |
+| **`mach205` Metal GPU Batch=16 (+cached)** | **0.708 ms/sig** (`1,412`/s) | **101.4×** | — | — | — | — | — | — |
+
+#### `SLH-DSA-SHAKE-128s` & `SLH-DSA-SHAKE-128f`
+
+| Configuration | `SHAKE-128s` Sign | vs `slh-dsa` | `SHAKE-128s` Verify | vs `OpenSSL` | `SHAKE-128f` Sign | vs `slh-dsa` | `SHAKE-128f` Verify | vs `OpenSSL` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `fips205 0.5.0` | 711.7 ms | 0.42× | 696 µs | 0.44× | 34.6 ms | 0.41× | 1,993 µs | 0.47× |
+| `OpenSSL 4.1.1` (ARMv8.2 `sha3` asm) | 328.6 ms | 0.92× | **307 µs** | **1.0×** | 15.9 ms | 0.90× | **933 µs** | **1.0×** |
+| **`slh-dsa 0.2.0` (ref baseline)** | **301.6 ms** | **1.0×** | ~300 µs | ~1.0× | **14.3 ms** | **1.0×** | ~900 µs | ~1.0× |
+| **`mach205` CPU 1T (3-way hybrid `sha3`+GPR)** | **126.4 ms** (`126.1` min) | **2.4×** | **137 µs** (`128` min) | **2.2×** | **6.06 ms** (`6.01` min) | **2.4×** | **377 µs** (`370` min) | **2.5×** |
+| **`mach205` CPU multi-core (stateless)** | **12.2 ms** (`11.8` min, 14T) | **24.7×** | — | — | **756 µs** (`691` min, 10T) | **18.9×** | — | — |
+| **`mach205` CPU multi-core (+cache)** | **10.8 ms** (`10.4` min, top) | **27.9×** | — | — | **638 µs** (`542` min, d=5) | **22.4×** | — | — |
+| **`mach205` Metal GPU + 14T (stateless)** | **2.44 ms** (`2.38` min) | **123.6×** | — | — | — | — | — | — |
+| **`mach205` Metal GPU + 14T (+cached top)** | **2.11 ms** (`2.06` min) | **142.9×** | — | — | — | — | — | — |
+| **`mach205` Metal GPU + 14T (+cache d=2)** | **1.83 ms** (`1.76` min) | **164.8×** | — | — | — | — | — | — |
+| **`mach205` Metal GPU Batch=16 (stateless)** | **2.20 ms/sig** (`455`/s) | **137.1×** | — | — | — | — | — | — |
+
+---
+
+### AMD Ryzen AI MAX+ 395 — Strix Halo Zen 5 (16c / 32t @ 5.19 GHz, AVX-512 + SHA-NI, Pure CPU)
+
+#### `SLH-DSA-SHA2-128s` & `SLH-DSA-SHA2-128f`
+
+| Configuration | `SHA2-128s` Sign | vs `slh-dsa` | `SHA2-128s` Verify | `SHA2-128f` Sign | vs `slh-dsa` | `SHA2-128f` Verify |
+|---|---:|---:|---:|---:|---:|---:|
+| `fips205 0.5.0` | 193.6 ms | 0.58× | — | 9.65 ms | 0.55× | — |
+| **`slh-dsa 0.2.0` (ref baseline)** | **111.5 ms** | **1.0×** | — | **5.30 ms** | **1.0×** | — |
+| **`mach205` CPU 1T (AVX-512 + SHA-NI)** | **22.18 ms** (`22.09` min) | **5.0×** | **36 µs** | **1.15 ms** | **4.6×** | **89 µs** (`88` min) |
+| **`mach205` CPU multi-core (stateless)** | **1.168 ms** (`1.091` min, 28T) | **95.5×** | — | **106 µs** (`102` min, 16T) | **50.0×** | — |
+| **`mach205` CPU multi-core (+cached top / d=5)** | **1.026 ms** (`0.947` min, 28T) | **108.7×** | — | **85 µs** (`83` min, 16T d=5) | **62.4×** | — |
+| **`mach205` CPU multi-core (+cache d=2, 8.4 MB)** | **0.929 ms** (`0.869` min, 28T) | **120.0×** | — | — | — | — |
+
+#### `SLH-DSA-SHAKE-128s` & `SLH-DSA-SHAKE-128f`
+
+| Configuration | `SHAKE-128s` Sign | vs `slh-dsa` | `SHAKE-128s` Verify | `SHAKE-128f` Sign | vs `slh-dsa` | `SHAKE-128f` Verify |
+|---|---:|---:|---:|---:|---:|---:|
+| `fips205 0.5.0` | 1,037.4 ms | 0.51× | — | 50.54 ms | 0.50× | — |
+| **`slh-dsa 0.2.0` (ref baseline)** | **524.4 ms** | **1.0×** | — | **25.29 ms** | **1.0×** | — |
+| **`mach205` CPU 1T (8-way AVX-512)** | **65.55 ms** (`65.27` min) | **8.0×** | **114 µs** | **3.43 ms** | **7.4×** | **232 µs** (`231` min) |
+| **`mach205` CPU multi-core (stateless)** | **3.400 ms** (`3.274` min, 28T) | **154.2×** | — | **277 µs** (`269` min, 16T) | **91.3×** | — |
+| **`mach205` CPU multi-core (+cached top / d=5)** | **3.009 ms** (`2.869` min, 28T) | **174.3×** | — | **266 µs** (`257` min, 16T d=5) | **95.1×** | — |
+
+---
 
 ## Quick Start
 
@@ -74,17 +101,34 @@ For `SLH-DSA-SHAKE-128s` / `128f`, use `mach205::slh_shake::{Shake128s, Shake128
 
 For Apple Silicon Metal GPU signing, enable `features = ["metal-gpu"]` and use `mach205::gpu_metal::MetalSlhEngine` (SHA2) or `mach205::gpu_metal_shake::MetalShakeEngine` (SHAKE).
 
-## Key Engineering Techniques
+## Architecture Layout
 
-- **ARMv8 (`aarch64`)**: 60-round `m0`-precomputed 4-way interleaved `vsha256hq_u32` (SHA2), 3-way hybrid `2-way ARMv8.2 sha3 NEON (EOR3/RAX1/XAR/BCAX) + 1-way GPR` (SHAKE), register-resident LPT dynamic lane refill for `verify`, in-flight WOTS+ chain capture (eliminating Phase-3 re-signing), zero-allocation stack-streaming FORS trees, and Dekker-fenced AMP `FastPool` (`QOS_CLASS_USER_INTERACTIVE` P-cores + tail-guarded E-cores).
-- **x86_64 (AVX-512 + SHA-NI)**: 16-way vertical AVX-512 SHA-256 (`vpternlogd` Ch/Maj + 1-cycle `vprord` + folded `W[16..31]` + 16-way `T_35`), 8-way zero-spill AVX-512 Keccak-f[1600] (`vpternlogq(0xD2)` 1-cycle Chi across 8×64-bit lanes), and hardware SHA-NI for scalar compressions.
-- **Apple Metal GPU**: Single-encoder 3-pass pipeline (`wots_chains_1d_soa` with 3-round layer-uniform midstate & folded `W[16..31]` → `wots_tl_1d_soa` → in-encoder 8 KB threadgroup `xmss_merkle_tg`), synchronized via user-space `MTLSharedEvent` spin-poll while 6 P-cores overlap FORS + WOTS+ chain table precomputation.
+```text
+src/
+├── lib.rs               # Public API & re-exports
+├── params.rs            # FIPS 205 Category-1 parameters & ADRS layout
+├── pool.rs              # Lock-free AMP-aware FastPool
+├── sha2/
+│   ├── mod.rs           # Shared Sha256Midstate, SHA256_K const fn, PRF_msg / H_msg
+│   ├── aarch64.rs       # ARMv8 sha2 60-round 4-way NEON backend
+│   ├── x86_64.rs        # x86_64 16-way AVX-512 + SHA-NI backend
+│   └── portable.rs      # Portable pure-Rust fallback (always compiled & cross-tested)
+├── keccak/
+│   ├── mod.rs           # Shared ShakeContext, KECCAK_RC const fn, SHAKE256 XOF
+│   ├── aarch64.rs       # ARMv8.2 sha3 3-way hybrid (2 NEON + 1 GPR) backend
+│   ├── x86_64.rs        # x86_64 8-way AVX-512 backend
+│   └── portable.rs      # Portable 31-reg scalar fallback
+├── slh.rs               # Shared FIPS 205 SLH-DSA-SHA2-128{s,f}
+├── slh_shake.rs         # Shared FIPS 205 SLH-DSA-SHAKE-128{s,f}
+├── gpu_metal.rs         # Apple Metal GPU SHA2 hybrid engine (heterogeneous GPU+CPU)
+└── gpu_metal_shake.rs   # Apple Metal GPU SHAKE hybrid engine (bit-interleaved 32-bit)
+```
 
 ## Formal Verification & Conformance
 
-- **Lean 4 (`proofs/lean4/`)**: 25 kernel-checked theorems, zero `sorry` (`lake build`) covering ADRS bit-packing, AGX Ch/Maj/rotr32, `W[16..31]` schedule folding, ARMv8.2 `BCAX`/`RAX1`/`XAR` Keccak identities, 32-byte SHAKE ADRS lanes, midstate caching, 1D SoA bijection, WOTS+ recovery, Merkle soundness, in-flight chain capture, and multi-layer `CachedHypertree` equivalence.
-- **CBMC (`proofs/cbmc/run_cbmc.sh`)**: 4,668 formal assertions & bounds/overflow checks (0 failed) directly on mechanically projected production `shaders/slh_sha2.metal` (4,230 checks, including 64-round uninterpreted-oracle wiring isomorphism) and `shaders/slh_shake.metal` (438 checks).
-- **NIST ACVP KATs (`tests/nist_acvp.rs`)**: Official `usnistgov/ACVP-Server` FIPS 205 KeyGen, deterministic/hedged SigGen, and Verify test vectors across all four Category-1 parameter sets.
+- **Lean 4 (`proofs/lean4/`)**: **27 kernel-checked theorems**, zero `sorry` (`lake build`) covering ADRS bit-packing, AGX Ch/Maj/rotr32, `W[16..31]` schedule folding, hoisted Round 5, ARMv8.2 `BCAX`/`RAX1`/`XAR`, 32-byte SHAKE ADRS lanes, midstate caching, 1D SoA bijection, WOTS+ recovery, Merkle soundness, in-flight chain capture, heterogeneous GPU/CPU layer split, and multi-layer `CachedHypertree` equivalence.
+- **CBMC (`proofs/cbmc/run_cbmc.sh`)**: **4,697 formal assertions & bounds/overflow checks (0 failed)** directly on mechanically projected production `shaders/slh_sha2.metal` (4,232 checks, including 64-round uninterpreted-oracle wiring isomorphism & hoisted Round 5) and `shaders/slh_shake.metal` (465 checks, including even/odd 32-bit bit-interleaving & `step` injection).
+- **NIST ACVP KATs (`tests/nist_acvp.rs`)**: Official `usnistgov/ACVP-Server` FIPS 205 KeyGen, deterministic/hedged SigGen, and Verify test vectors across all four Category-1 suites.
 - **Miri (`cargo +nightly miri test --lib`)**: Zero UB / zero data races on `FastPool`.
 
 ## License

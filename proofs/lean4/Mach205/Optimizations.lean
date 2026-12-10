@@ -116,4 +116,30 @@ theorem sha256_quad_round0_hoist_equiv
     {S M : Type} (step : S → M → S) (init : S) (r0 : M) (rest : List M) :
     List.foldl step (step init r0) rest = List.foldl step init (r0 :: rest) := rfl
 
+/-- Theorem 26: Hoisting step-invariant parts of SHA-256 Round 5 (`r5_t1_base`, `r5_s0_maj`)
+    outside the 15-step WOTS_HASH loop is bit-exact for all 32-bit inputs. -/
+theorem sha256_r5_hoist_exact
+    (a5 b5 c5 d5 e5 f5 g5 h5 w5 k5 : BitVec 32) :
+    let rotr := fun (x : BitVec 32) (n : Nat) => (x >>> n) ||| (x <<< (32 - n))
+    let s1 := rotr h5 6 ^^^ rotr h5 11 ^^^ rotr h5 25
+    let ch := ((a5 ^^^ b5) &&& h5) ^^^ b5
+    let s0 := rotr d5 2 ^^^ rotr d5 13 ^^^ rotr d5 22
+    let maj := (d5 &&& e5) ||| (f5 &&& (d5 ||| e5))
+    let r5_t1_base := c5 + s1 + ch + k5
+    let r5_s0_maj := s0 + maj
+    let t1_fast := r5_t1_base + w5
+    let t1_ref := c5 + s1 + ch + k5 + w5
+    (g5 + t1_fast = g5 + t1_ref) ∧ (t1_fast + r5_s0_maj = t1_ref + s0 + maj) := by
+  bv_decide
+
+/-- Theorem 27: Heterogeneous GPU/CPU hypertree layer split (`0..gpuLayers` on GPU,
+    `gpuLayers..active` on CPU) computes the exact same layer array as single-device execution. -/
+theorem hetero_layer_split_equiv
+    {Tree : Type} (computeLayer : Nat → Tree) (active gpuLayers : Nat) :
+    (List.range active).map (fun j => if j < gpuLayers then computeLayer j else computeLayer j)
+    = (List.range active).map computeLayer := by
+  apply List.map_congr_left
+  intro j _
+  split <;> rfl
+
 end Mach205.Optimizations

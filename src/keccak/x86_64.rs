@@ -5,7 +5,7 @@
 //! (zero stack spills!), using 1-cycle `vpternlogq(0x96)` for Theta 3-way XOR, in-place
 //! 24-cycle `_mm512_rol_epi64` for Rho+Pi, and 1-cycle `vpternlogq(0xD2)` for Chi!
 
-use crate::keccak_fast::{
+use super::{
     KECCAK_RC, ShakeContext, ShakeNode, bytes_to_shake_node, shake_adrs_lanes,
 };
 use crate::params::{ADRS_WOTS_HASH, ADRS_WOTS_PK, ADRS_WOTS_PRF};

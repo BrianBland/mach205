@@ -119,12 +119,14 @@ inline uint4 sha256_f_reg(
     return uint4(p.mid_abcd[0] + a, p.mid_abcd[1] + b, p.mid_abcd[2] + c, p.mid_abcd[3] + d);
 }
 
-// Specialized WOTS_HASH F(PK.seed, ADRS, inp) using 3-round layer-uniform midstate
-// and folded W[16..31] schedule invariants (zero extra VGPRs, ~11% fewer ALU ops/hash).
+// Specialized WOTS_HASH F(PK.seed, ADRS, inp) starting at Round 5 (Rounds 0..4 + 87.5% of Round 5
+// hoisted outside the 15-step loop!) with folded W[16..31] schedule invariants (~16% fewer ALU ops/hash).
 inline uint4 sha256_f_hash_fast(
     constant SlhGpuParams& p,
     uint layer,
-    uint w3_init,
+    uint a5, uint b5, uint d5, uint e5, uint f5, uint g5, uint h5,
+    uint r5_t1_base,
+    uint r5_s0_maj,
     uint w4_init,
     uint w18_base,
     uint w19_const,
@@ -139,12 +141,11 @@ inline uint4 sha256_f_hash_fast(
     uint w8 = (inp.z << 16u) | (inp.w >> 16u);
     uint w9 = (inp.w << 16u) | 0x8000u;
 
-    uint f = p.hash_st3[layer][0], g = p.hash_st3[layer][1], h = p.hash_st3[layer][2], a = p.hash_st3[layer][3];
-    uint b = p.hash_st3[layer][4], c = p.hash_st3[layer][5], d = p.hash_st3[layer][6], e = p.hash_st3[layer][7];
+    uint a = a5, b = b5, d = d5, e = e5, f = f5, g = g5, h = h5;
+    uint t1_r5 = r5_t1_base + w5;
+    g += t1_r5;
+    uint c = t1_r5 + r5_s0_maj;
 
-    RND(f,g,h,a,b,c,d,e, w3_init, k[3]);
-    RND(e,f,g,h,a,b,c,d, w4_init, k[4]);
-    RND(d,e,f,g,h,a,b,c, w5, k[5]);
     RND(c,d,e,f,g,h,a,b, w6, k[6]);
     RND(b,c,d,e,f,g,h,a, w7, k[7]);
     RND(a,b,c,d,e,f,g,h, w8, k[8]);
@@ -284,15 +285,25 @@ kernel void wots_chains_1d_soa(
     uint4 m0_prf = make_adrs_m0(layer, tree, 5u, leaf);
     uint4 val = sha256_f_reg(p, m0_prf, chain, 0u, sk, k_table);
 
-    // Precompute per-thread invariants ONCE outside the 15-step loop:
+    // Precompute per-thread invariants + Rounds 3, 4, and 87.5% of Round 5 ONCE outside the 15-step loop:
     uint w3_init = (leaf & 0xFFFFu) << 16u;
     uint w4_init = chain << 16u;
     uint w18_base = p.w2_hash[layer] + sigma0(w3_init);
     uint w19_const = w3_init + sigma0(w4_init) + p.c19_s1[layer];
     uint s1_w19 = sigma1(w19_const);
 
+    uint f5 = p.hash_st3[layer][0], g5 = p.hash_st3[layer][1], h5 = p.hash_st3[layer][2], a5 = p.hash_st3[layer][3];
+    uint b5 = p.hash_st3[layer][4], c5 = p.hash_st3[layer][5], d5 = p.hash_st3[layer][6], e5 = p.hash_st3[layer][7];
+    RND(f5,g5,h5,a5,b5,c5,d5,e5, w3_init, k_table[3]);
+    RND(e5,f5,g5,h5,a5,b5,c5,d5, w4_init, k_table[4]);
+    uint r5_t1_base = c5 + (rotr32(h5, 6u) ^ rotr32(h5, 11u) ^ rotr32(h5, 25u)) + (((a5 ^ b5) & h5) ^ b5) + k_table[5];
+    uint r5_s0_maj  = (rotr32(d5, 2u) ^ rotr32(d5, 13u) ^ rotr32(d5, 22u)) + ((d5 & e5) | (f5 & (d5 | e5)));
+
     for (uint step = 0u; step < 15u; step++) {
-        val = sha256_f_hash_fast(p, layer, w3_init, w4_init, w18_base, w19_const, s1_w19, step, val, k_table);
+        val = sha256_f_hash_fast(
+            p, layer, a5, b5, d5, e5, f5, g5, h5, r5_t1_base, r5_s0_maj,
+            w4_init, w18_base, w19_const, s1_w19, step, val, k_table
+        );
     }
 
     wots_ends[gid] = val;

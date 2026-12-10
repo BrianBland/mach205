@@ -14,11 +14,10 @@ static inline ulong2 make_ulong2(ulong x, ulong y) {
     return r;
 }
 
-static inline ulong rotate(ulong x, ulong n) {
-    n &= 63ull;
-    return n == 0ull ? x : ((x << n) | (x >> (64ull - n)));
-}
 
+typedef struct { uint x, y; } uint2;
+static inline uint2 make_uint2(uint x, uint y) { uint2 r = { x, y }; return r; }
+static inline uint rotate(uint x, uint n) { return (n == 0u) ? x : ((x << n) | (x >> (32u - n))); }
 typedef struct ShakeGpuParams ShakeGpuParams;
 /* Mechanically projected production shaders/slh_shake.metal */
 #include "slh_shake_projected.h"
@@ -249,11 +248,46 @@ void verify_shake_soa_bounds(void) {
     check_shake_soa_config(8u,   3u, 17u);
 }
 
+/* Property 6: Even/odd 32-bit bit-interleaving (`to_bi`/`from_bi`), `ROL_BI_*`,
+ * constant encodings (`0x1F`, `1<<63`), and WOTS+ `step` bit-injection are 100% exact! */
+void verify_shake_bit_interleaving_exact(void) {
+    ulong x = nondet_ulong();
+    uint2 bi = to_bi(x);
+    assert(from_bi(bi) == x);
+
+    /* Constant encodings used in peeled Round 0 of shake_f_bi */
+    uint2 c1f = to_bi(0x1FUL);
+    assert(c1f.x == 0x7u && c1f.y == 0x3u);
+    uint2 c80 = to_bi(0x8000000000000000UL);
+    assert(c80.x == 0u && c80.y == 0x80000000u);
+
+    /* Bit-interleaved rotations match 64-bit rol64 for all Keccak Rho offsets (even, odd, 1) */
+    uint2 r1  = ROL_BI_1(bi);            assert(from_bi(r1)  == rol64(x, 1u));
+    uint2 r2  = ROL_BI_EVEN(bi, 1u);     assert(from_bi(r2)  == rol64(x, 2u));
+    uint2 r3  = ROL_BI_ODD(bi, 1u);      assert(from_bi(r3)  == rol64(x, 3u));
+    uint2 r21 = ROL_BI_ODD(bi, 10u);     assert(from_bi(r21) == rol64(x, 21u));
+    uint2 r43 = ROL_BI_ODD(bi, 21u);     assert(from_bi(r43) == rol64(x, 43u));
+    uint2 r44 = ROL_BI_EVEN(bi, 22u);    assert(from_bi(r44) == rol64(x, 44u));
+    uint2 r62 = ROL_BI_EVEN(bi, 31u);    assert(from_bi(r62) == rol64(x, 62u));
+
+    /* Exact WOTS+ step injection in shake_wots_chains_1d_soa (step in 0..14) */
+    uint chain = nondet_uint();
+    __CPROVER_assume(chain < 35u);
+    uint step = nondet_uint();
+    __CPROVER_assume(step < 15u);
+    uint2 ad3_base = to_bi(make_adrs3(chain, 0u));
+    uint step_even = ((step & 1u) << 28) | (((step >> 2) & 1u) << 29);
+    uint step_odd  = (((step >> 1) & 1u) << 28) | (((step >> 3) & 1u) << 29);
+    uint2 ad3_fast = make_uint2(ad3_base.x | step_even, ad3_base.y | step_odd);
+    assert(from_bi(ad3_fast) == make_adrs3(chain, step));
+}
+
 int main(void) {
     verify_shake_adrs_lanes();
     verify_keccak_theta_rho_pi_inplace();
     verify_keccak_chi_row_inplace();
     verify_shake_padding_and_tl_blocks();
     verify_shake_soa_bounds();
+    verify_shake_bit_interleaving_exact();
     return 0;
 }

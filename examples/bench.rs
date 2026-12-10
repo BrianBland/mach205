@@ -45,24 +45,25 @@ fn main() {
     #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
     {
         if let Ok(gpu) = mach205::gpu_metal::MetalSlhEngine::new() {
-            let pool_gpu = FastPool::new(threads.min(6));
+            let pool_gpu = FastPool::new(threads.min(10));
             println!("Metal GPU: {}", gpu.device_name());
-            bench("128s Metal GPU + 6T CPU (stateless)", Duration::from_secs(1), 20, || {
+            bench("128s Metal GPU + 10T CPU (stateless)", Duration::from_secs(1), 20, || {
                 black_box(gpu.sign(&sk_s, &pool_gpu, b"", msg, None, None));
             });
-            bench("128s Metal GPU + 6T CPU (+cached top)", Duration::from_secs(1), 20, || {
+            bench("128s Metal GPU + 10T CPU (+cached top)", Duration::from_secs(1), 20, || {
                 black_box(gpu.sign(&sk_s, &pool_gpu, b"", msg, None, Some(&cached_s)));
             });
             let cache_s2 = CachedHypertree::build(&sk_s, 2);
-            bench("128s Metal GPU + 6T CPU (+cache depth=2, 8MB)", Duration::from_secs(1), 20, || {
+            bench("128s Metal GPU + 10T CPU (+cache depth=2, 8MB)", Duration::from_secs(1), 20, || {
                 black_box(gpu.sign_cached(&sk_s, &pool_gpu, b"", msg, None, &cache_s2));
             });
+            let pool_batch = FastPool::new(threads.min(6));
             let batch_msgs: Vec<&[u8]> = (0..16).map(|_| msg.as_slice()).collect();
             bench("128s Metal GPU Batch=16 (stateless, /16)", Duration::from_secs(1), 5, || {
-                black_box(gpu.sign_batch(&sk_s, &pool_gpu, b"", &batch_msgs, None));
+                black_box(gpu.sign_batch(&sk_s, &pool_batch, b"", &batch_msgs, None));
             });
             bench("128s Metal GPU Batch=16 (+cached, /16)", Duration::from_secs(1), 5, || {
-                black_box(gpu.sign_batch(&sk_s, &pool_gpu, b"", &batch_msgs, Some(&cached_s)));
+                black_box(gpu.sign_batch(&sk_s, &pool_batch, b"", &batch_msgs, Some(&cached_s)));
             });
         }
     }
@@ -124,17 +125,22 @@ fn main() {
     #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
     {
         if let Ok(gpu_k) = mach205::gpu_metal_shake::MetalShakeEngine::new() {
-            let pool_gpu = FastPool::new(threads.min(6));
+            let pool_gpu = if threads >= 14 { FastPool::new_amp(10, 4) } else { FastPool::new(threads) };
             println!("Metal GPU (SHAKE): {}", gpu_k.device_name());
-            bench("SHAKE-128s Metal GPU + 6T CPU (stateless)", Duration::from_secs(1), 15, || {
+            bench("SHAKE-128s Metal GPU + 14T CPU (stateless)", Duration::from_secs(1), 15, || {
                 black_box(gpu_k.sign(&sk_ks, &pool_gpu, b"", msg, None, None));
             });
-            bench("SHAKE-128s Metal GPU + 6T CPU (+cached top)", Duration::from_secs(1), 15, || {
+            bench("SHAKE-128s Metal GPU + 14T CPU (+cached top)", Duration::from_secs(1), 15, || {
                 black_box(gpu_k.sign(&sk_ks, &pool_gpu, b"", msg, None, Some(&cache_ks1)));
             });
+            let cache_ks2 = CachedHypertreeShake::build_with_pool(&sk_ks, 2, &pool_gpu);
+            bench("SHAKE-128s Metal GPU + 14T CPU (+cache d=2, 8MB)", Duration::from_secs(1), 15, || {
+                black_box(gpu_k.sign(&sk_ks, &pool_gpu, b"", msg, None, Some(&cache_ks2)));
+            });
+            let pool_batch = FastPool::new(threads.min(6));
             let batch_msgs: Vec<&[u8]> = (0..16).map(|_| msg.as_slice()).collect();
             bench("SHAKE-128s Metal GPU Batch=16 (stateless, /16)", Duration::from_secs(1), 3, || {
-                black_box(gpu_k.sign_batch(&sk_ks, &pool_gpu, b"", &batch_msgs, None));
+                black_box(gpu_k.sign_batch(&sk_ks, &pool_batch, b"", &batch_msgs, None));
             });
         }
     }

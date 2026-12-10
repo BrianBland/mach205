@@ -35,7 +35,36 @@ struct ShakeGpuParams {
     batch_size: u32,
     layer_trees: [u64; 24],
     layer_leaves: [u32; 24],
+    rc_bi: [[u32; 2]; 24],
 }
+
+#[inline]
+const fn unshuffle32_const(mut x: u32) -> u32 {
+    let mut t = (x ^ (x >> 1)) & 0x2222_2222;
+    x = x ^ t ^ (t << 1);
+    t = (x ^ (x >> 2)) & 0x0C0C_0C0C;
+    x = x ^ t ^ (t << 2);
+    t = (x ^ (x >> 4)) & 0x00F0_00F0;
+    x = x ^ t ^ (t << 4);
+    t = (x ^ (x >> 8)) & 0x0000_FF00;
+    x = x ^ t ^ (t << 8);
+    x
+}
+
+const fn compute_keccak_rc_bi() -> [[u32; 2]; 24] {
+    let mut out = [[0u32; 2]; 24];
+    let mut i = 0;
+    while i < 24 {
+        let v = KECCAK_RC[i];
+        let l = unshuffle32_const(v as u32);
+        let h = unshuffle32_const((v >> 32) as u32);
+        out[i] = [(l & 0xFFFF) | (h << 16), (l >> 16) | (h & 0xFFFF_0000)];
+        i += 1;
+    }
+    out
+}
+
+const KECCAK_RC_BI: [[u32; 2]; 24] = compute_keccak_rc_bi();
 
 pub struct MetalShakeEngine {
     device: Device,
@@ -170,10 +199,12 @@ impl MetalShakeEngine {
                 batch_size: 1,
                 layer_trees,
                 layer_leaves,
+                rc_bi: KECCAK_RC_BI,
             };
         }
 
         let next_event_val = self.event_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        objc::rc::autoreleasepool(|| {
         let cmd = self.queue.new_command_buffer();
         let enc = cmd.new_compute_command_encoder();
         enc.set_buffer(0, Some(&self.buf_params), 0);
@@ -182,7 +213,7 @@ impl MetalShakeEngine {
         enc.set_compute_pipeline_state(&self.pipe_chains);
         enc.dispatch_threads(
             MTLSize::new((total_leaves * LEN) as u64, 1, 1),
-            MTLSize::new(64, 1, 1),
+            MTLSize::new(32, 1, 1),
         );
         enc.set_compute_pipeline_state(&self.pipe_tl);
         enc.set_buffer(3, Some(&self.buf_xmss_leaves), 0);
@@ -202,6 +233,7 @@ impl MetalShakeEngine {
         enc.end_encoding();
         cmd.encode_signal_event(&self.shared_event, next_event_val);
         cmd.commit();
+        });
 
         // Concurrently compute ALL FORS trees + WOTS tables / known cached WOTS sigs on CPU!
         let mut fors_sks = [[0u64; 2]; 36];
@@ -400,6 +432,7 @@ impl MetalShakeEngine {
                     batch_size: batch as u32,
                     layer_trees,
                     layer_leaves,
+                    rc_bi: KECCAK_RC_BI,
                 };
             }
             preps.push(Prep {
@@ -413,6 +446,7 @@ impl MetalShakeEngine {
         }
 
         let next_event_val = self.event_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        objc::rc::autoreleasepool(|| {
         let cmd = self.queue.new_command_buffer();
         let enc = cmd.new_compute_command_encoder();
         enc.set_buffer(0, Some(&self.buf_batch_params), 0);
@@ -421,7 +455,7 @@ impl MetalShakeEngine {
         enc.set_compute_pipeline_state(&self.pipe_chains);
         enc.dispatch_threads(
             MTLSize::new((batch * total_leaves * LEN) as u64, 1, 1),
-            MTLSize::new(64, 1, 1),
+            MTLSize::new(32, 1, 1),
         );
         enc.set_compute_pipeline_state(&self.pipe_tl);
         enc.set_buffer(3, Some(&self.buf_batch_leaves), 0);
@@ -441,6 +475,7 @@ impl MetalShakeEngine {
         enc.end_encoding();
         cmd.encode_signal_event(&self.shared_event, next_event_val);
         cmd.commit();
+        });
 
         let mut all_fors_sks = vec![[0u64; 2]; batch * P::K];
         let mut all_fors_auths = vec![[0u64; 2]; batch * P::K * P::A];

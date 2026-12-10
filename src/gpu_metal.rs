@@ -262,16 +262,21 @@ impl MetalSlhEngine {
             parse_digest_arrays::<P>(&digest_buf[..P::M]);
 
         let active_layers = if cached_top.is_some() { P::D - 1 } else { P::D };
-        let total_leaves = active_layers * P::XMSS_LEAVES;
+        // On Apple M4 Max (10+ P-cores), offload 1 full XMSS layer onto the otherwise-idle
+        // CPU P-cores alongside FORS so GPU computes (active_layers - 1) layers in parallel!
+        let cpu_offload = active_layers >= 6 && P::XMSS_LEAVES == 512 && pool.num_threads() >= 10;
+        let gpu_layers = if cpu_offload { active_layers - 1 } else { active_layers };
+        let total_leaves = gpu_layers * P::XMSS_LEAVES;
 
         let gpu_params =
-            build_gpu_params::<P>(sk, active_layers, 1, layer_trees, layer_leaves);
+            build_gpu_params::<P>(sk, gpu_layers, 1, layer_trees, layer_leaves);
         unsafe {
             *(self.buf_params.contents() as *mut SlhGpuParams) = gpu_params;
         }
 
         // Launch ALL 3 GPU passes (WOTS chains -> T_35 -> XMSS Merkle) in ONE encoder!
         let next_event_val = self.event_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        objc::rc::autoreleasepool(|| {
         let cmd = self.queue.new_command_buffer();
         let enc = cmd.new_compute_command_encoder();
         enc.set_buffer(0, Some(&self.buf_params), 0);
@@ -294,12 +299,13 @@ impl MetalSlhEngine {
         enc.set_buffer(4, Some(&self.buf_xmss_auths), 0);
         let merkle_tg = (P::XMSS_LEAVES / 2).clamp(1, 256) as u64;
         enc.dispatch_thread_groups(
-            MTLSize::new(active_layers as u64, 1, 1),
+            MTLSize::new(gpu_layers as u64, 1, 1),
             MTLSize::new(merkle_tg, 1, 1),
         );
         enc.end_encoding();
         cmd.encode_signal_event(&self.shared_event, next_event_val);
         cmd.commit();
+        });
 
         // Concurrently compute ALL FORS trees on CPU P-cores (100% overlapped with GPU!)
         let mut fors_sks = [[0u32; 4]; 36];
@@ -311,13 +317,17 @@ impl MetalSlhEngine {
         let m0_prf = adrs_m0(0, idx_tree, ADRS_FORS_PRF, idx_leaf);
         let m0_tree = adrs_m0(0, idx_tree, ADRS_FORS_TREE, idx_leaf);
 
-        // Also precompute WOTS+ chain tables for layers j = 1..D in the SAME pool wave!
-        // Total tasks = P::K (FORS) + (P::D - 1) (WOTS chain tables for layers 1..D).
+        // Also precompute WOTS+ chain tables for layers j = 1..D (and, when `cpu_offload`,
+        // all 512 leaves of `cpu_layer = gpu_layers` with in-flight WOTS+ chain capture!).
         let mut wots_tables = vec![[[[0u32; 4]; 16]; LEN]; P::D];
         let wots_tables_ptr = wots_tables.as_mut_ptr() as usize;
+        let mut cpu_layer_leaves = vec![[0u32; 4]; if cpu_offload { P::XMSS_LEAVES } else { 0 }];
+        let cpu_leaves_ptr = cpu_layer_leaves.as_mut_ptr() as usize;
+        let cpu_batches = if cpu_offload { P::XMSS_LEAVES / 4 } else { 0 };
+        let cpu_layer = gpu_layers;
         let wots_table_tasks = P::D - 1;
 
-        pool.run_tasks(P::K + wots_table_tasks, &|task_id: usize| {
+        pool.run_tasks(P::K + cpu_batches + wots_table_tasks, &|task_id: usize| {
             if task_id < P::K {
                 let t = task_id;
                 let (sk_val, auth, root) = sk.midstate.fors_tree_stack(
@@ -336,8 +346,41 @@ impl MetalSlhEngine {
                         *ap.add(k) = auth[k];
                     }
                 }
+            } else if task_id < P::K + cpu_batches {
+                let b = (task_id - P::K) as u32;
+                let base_leaf = b * 4;
+                let target_leaf = layer_leaves[cpu_layer];
+                let res = if target_leaf >= base_leaf && target_leaf < base_leaf + 4 {
+                    let lane = (target_leaf - base_leaf) as usize;
+                    let tbl = unsafe { &mut *(wots_tables_ptr as *mut [[Node; 16]; LEN]).add(cpu_layer) };
+                    sk.midstate.wots_pkgen_4leaves_capture(
+                        sk.sk_seed,
+                        cpu_layer as u8,
+                        layer_trees[cpu_layer],
+                        base_leaf,
+                        lane,
+                        tbl,
+                    )
+                } else {
+                    sk.midstate.wots_pkgen_4leaves(
+                        sk.sk_seed,
+                        cpu_layer as u8,
+                        layer_trees[cpu_layer],
+                        base_leaf,
+                    )
+                };
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        res.as_ptr(),
+                        (cpu_leaves_ptr as *mut Node).add(base_leaf as usize),
+                        4,
+                    );
+                }
             } else {
-                let j = task_id - P::K + 1;
+                let j = task_id - P::K - cpu_batches + 1;
+                if cpu_offload && j == cpu_layer {
+                    return; // Already captured in flight!
+                }
                 let tbl = sk
                     .midstate
                     .wots_chain_table(sk.sk_seed, j as u8, layer_trees[j], layer_leaves[j]);
@@ -346,6 +389,39 @@ impl MetalSlhEngine {
                 }
             }
         });
+
+        // Reduce the CPU-offloaded XMSS layer (~12 us, 4-way NEON) while GPU finishes!
+        let (cpu_layer_root, cpu_layer_auth) = if cpu_offload {
+            let m0_tree_cpu = adrs_m0(cpu_layer as u8, layer_trees[cpu_layer], crate::params::ADRS_TREE, 0);
+            let mut cur = cpu_layer_leaves;
+            let mut auth = [[0u32; 4]; 12];
+            let mut idx = layer_leaves[cpu_layer] as usize;
+            for h in 1..=P::HP {
+                auth[h - 1] = cur[idx ^ 1];
+                let next_w = cur.len() / 2;
+                let mut next = vec![[0u32; 4]; next_w];
+                let mut i = 0usize;
+                while i + 4 <= next_w {
+                    let res = sk.midstate.hash_h_4way(
+                        m0_tree_cpu,
+                        h as u32,
+                        i as u32,
+                        &cur[2 * i..2 * i + 8],
+                    );
+                    next[i..i + 4].copy_from_slice(&res);
+                    i += 4;
+                }
+                while i < next_w {
+                    next[i] = sk.midstate.hash_h(m0_tree_cpu, h as u32, i as u32, cur[2 * i], cur[2 * i + 1]);
+                    i += 1;
+                }
+                cur = next;
+                idx >>= 1;
+            }
+            (cur[0], auth)
+        } else {
+            ([0u32; 4], [[0u32; 4]; 12])
+        };
 
         // Still hidden behind GPU: compute pk_fors and sign layer j = 0!
         let pk_fors = sk.midstate.hash_tl_nodes(
@@ -383,20 +459,24 @@ impl MetalSlhEngine {
         let gpu_roots = unsafe {
             core::slice::from_raw_parts(
                 self.buf_xmss_roots.contents() as *const Node,
-                active_layers,
+                gpu_layers,
             )
         };
         let gpu_auths = unsafe {
             core::slice::from_raw_parts(
                 self.buf_xmss_auths.contents() as *const Node,
-                active_layers * P::HP,
+                gpu_layers * P::HP,
             )
         };
 
         // Append auth[0]
-        if 0 < active_layers {
+        if 0 < gpu_layers {
             for k in 0..P::HP {
                 sig.extend_from_slice(&node_to_bytes(gpu_auths[k]));
+            }
+        } else if cpu_offload && 0 == cpu_layer {
+            for k in 0..P::HP {
+                sig.extend_from_slice(&node_to_bytes(cpu_layer_auth[k]));
             }
         } else {
             let cached = cached_top.expect("cached top tree");
@@ -406,15 +486,23 @@ impl MetalSlhEngine {
         }
 
         for j in 1..P::D {
-            let cur_msg = gpu_roots[j - 1];
+            let cur_msg = if j - 1 < gpu_layers {
+                gpu_roots[j - 1]
+            } else {
+                cpu_layer_root
+            };
             let lens = wots_lengths(cur_msg);
             let tbl = &wots_tables[j];
             for c in 0..LEN {
                 sig.extend_from_slice(&node_to_bytes(tbl[c][lens[c] as usize]));
             }
-            if j < active_layers {
+            if j < gpu_layers {
                 for k in 0..P::HP {
                     sig.extend_from_slice(&node_to_bytes(gpu_auths[j * P::HP + k]));
+                }
+            } else if cpu_offload && j == cpu_layer {
+                for k in 0..P::HP {
+                    sig.extend_from_slice(&node_to_bytes(cpu_layer_auth[k]));
                 }
             } else {
                 let cached = cached_top.expect("cached top tree");
@@ -462,6 +550,7 @@ impl MetalSlhEngine {
         }
 
         let next_event_val = self.event_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        objc::rc::autoreleasepool(|| {
         let cmd = self.queue.new_command_buffer();
         let enc = cmd.new_compute_command_encoder();
         enc.set_buffer(0, Some(&self.buf_params), 0);
@@ -490,6 +579,7 @@ impl MetalSlhEngine {
         enc.end_encoding();
         cmd.encode_signal_event(&self.shared_event, next_event_val);
         cmd.commit();
+        });
 
         let mut fors_sks = [[0u32; 4]; 36];
         let mut fors_auths = [[0u32; 4]; 36 * 12];
@@ -695,6 +785,7 @@ impl MetalSlhEngine {
 
         // Submit ALL `batch` items in 3 single flattened dispatches (ZERO per-item barriers!)
         let next_event_val = self.event_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        objc::rc::autoreleasepool(|| {
         let cmd = self.queue.new_command_buffer();
         let enc = cmd.new_compute_command_encoder();
         enc.set_buffer(0, Some(&self.buf_batch_params), 0);
@@ -723,6 +814,7 @@ impl MetalSlhEngine {
         enc.end_encoding();
         cmd.encode_signal_event(&self.shared_event, next_event_val);
         cmd.commit();
+        });
 
         // Concurrently compute ALL `batch * K` FORS trees on CPU!
         let mut all_fors_sks = vec![[0u32; 4]; batch * P::K];

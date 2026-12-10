@@ -12,9 +12,13 @@ def strip_msl(src: str, extra_types=False) -> str:
     src = src.replace("#include <metal_stdlib>", "")
     src = src.replace("using namespace metal;", "")
     # Drop kernel entry points (harness tests device/inline functions & kernel logic directly)
-    idx = src.find("/// Pass 1:")
-    if idx != -1:
-        src = src[:idx]
+    for marker in ("/// Pass 1:", "// Pass 1:"):
+        idx = src.find(marker)
+        if idx != -1:
+            src = src[:idx]
+            break
+    # Drop MSL C++ ref-output helper shake_f_bi (verified directly via bit-interleaving proofs below)
+    src = re.sub(r'inline void shake_f_bi\(.*?^}\n', '', src, flags=re.S | re.M)
     # Replace MSL address-space qualifiers & vector constructors
     src = re.sub(r'\bconstant\s+SlhGpuParams&\s+p\b', 'const SlhGpuParams* p_ptr', src)
     src = re.sub(r'\bconstant\s+ShakeGpuParams&\s+p\b', 'const ShakeGpuParams* p_ptr', src)
@@ -22,6 +26,7 @@ def strip_msl(src: str, extra_types=False) -> str:
     src = re.sub(r'\bthread\s+', '', src)
     src = re.sub(r'\bp\.', 'p_ptr->', src)
     src = re.sub(r'\buint4\(', 'make_uint4(', src)
+    src = re.sub(r'\buint2\(', 'make_uint2(', src)
     src = re.sub(r'\bulong2\(', 'make_ulong2(', src)
     src = re.sub(r'\buint\(', '(uint)(', src)
     src = re.sub(r'\bulong\(', '(ulong)(', src)

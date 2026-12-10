@@ -266,6 +266,9 @@ fn differential_metal_gpu_sha2_and_shake() {
     let ht2_s = CachedHypertree::build_with_pool(&sk_s, 1, &pool);
     assert_eq!(gpu_sha2.sign(&sk_s, &pool, b"", msg, None, None), ref_s);
     assert_eq!(gpu_sha2.sign(&sk_s, &pool, b"", msg, None, Some(&c1_s)), ref_s);
+    let pool10 = FastPool::new(10);
+    assert_eq!(gpu_sha2.sign(&sk_s, &pool10, b"", msg, None, None), ref_s);
+    assert_eq!(gpu_sha2.sign(&sk_s, &pool10, b"", msg, None, Some(&c1_s)), ref_s);
     assert_eq!(gpu_sha2.sign_cached(&sk_s, &pool, b"", msg, None, &ht2_s), ref_s);
     let batch_msgs: Vec<&[u8]> = vec![msg, b"second msg", b"third msg", b""];
     let batch_sigs = gpu_sha2.sign_batch(&sk_s, &pool, b"", &batch_msgs, None);

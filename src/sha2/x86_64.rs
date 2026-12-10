@@ -4,7 +4,7 @@
 use crate::params::{
     ADRS_WOTS_HASH, ADRS_WOTS_PK, ADRS_WOTS_PRF, adrs_c_bytes, adrs_m0,
 };
-use crate::sha2_fast::{Node, SHA256_IV, SHA256_K, Sha256Midstate, bytes_to_node, node_to_bytes};
+use super::{Node, SHA256_IV, SHA256_K, Sha256Midstate, bytes_to_node, node_to_bytes};
 
 use core::arch::x86_64::*;
 

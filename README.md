@@ -10,29 +10,35 @@ Zero-dependency (default CPU & Linux ROCm), 100% NIST FIPS 205 conforming **SLH-
 
 ---
 
-## Performance Snapshot
+## Benchmarks
 
-Median latency and distinct-key batch verification throughput vs. hardware-accelerated **`slh-dsa 0.2.0`** (`+sha2/asm`). Every mode produces 100% bit-exact deterministic NIST FIPS 205 signatures.
+Head-to-head median latency and distinct-key batch verification throughput across SOTA Rust, C, and Zig implementations (`rust-pq 0.2.0` + `slhdsa-metal`, `fastslhdsa 0.1.0`, `OpenSSL 4.1.1`, `slh-dsa 0.2.0`, `fips205 0.5.0`). Every mode produces 100% bit-exact deterministic NIST FIPS 205 signatures.
 
-### Apple M4 Max (10 P-cores + 4 E-cores, 32-core Metal GPU)
+### Apple M4 Max
 
-| Variant | `slh-dsa` 1T | `mach205` CPU 1T | `mach205` CPU MT (stateless) | `mach205` Metal GPU (stateless / +cache) | `mach205` 1T Verify | `mach205` Batch Verify (GPU+CPU) |
-|---|---:|---:|---:|---:|---:|---:|
-| **`SHA2-128s`** | 70.1 ms | **31.0 ms** (`2.3×`) | **2.93 ms** (`23.9×`) | **0.953 ms** (`73.6×`) / **0.826 ms** (`84.9×`) | **35.0 µs** (`1.9×`) | **712.9k/s** (`5.2×` vs 14T) |
-| **`SHA2-128f`** | 3.52 ms | **1.62 ms** (`2.2×`) | **203 µs** (`17.3×`) | **160 µs** (`22.0×`, CPU +d5) | **104.0 µs** (`2.0×`) | **163.6k/s** (`3.6×` vs 14T) |
-| **`SHAKE-128s`** | 301.6 ms | **124.4 ms** (`2.4×`) | **12.2 ms** (`24.7×`) | **2.44 ms** (`123.6×`) / **1.798 ms** (`167.7×`) | **129.0 µs** (`2.3×`) | **385.9k/s** (`11.1×` vs 14T) |
-| **`SHAKE-128f`** | 14.3 ms | **5.80 ms** (`2.5×`) | **654 µs** (`21.9×`) | **443 µs** (`32.3×`) / **424 µs** (`33.7×`) | **355.0 µs** (`2.4×`) | **111.1k/s** (`9.8×` vs 14T) |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BrianBland/mach205/main/docs/charts/m4-sign-128s-dark.svg">
+  <img alt="Apple M4 Max SLH-DSA-128s signing latency comparison" src="https://raw.githubusercontent.com/BrianBland/mach205/main/docs/charts/m4-sign-128s-light.svg">
+</picture>
 
-### AMD Strix Halo Zen 5 (16c / 32t AVX-512, 40-CU Radeon 8060S ROCm GPU)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BrianBland/mach205/main/docs/charts/m4-verify-dark.svg">
+  <img alt="Apple M4 Max SLH-DSA verification latency and distinct-key batch verification throughput" src="https://raw.githubusercontent.com/BrianBland/mach205/main/docs/charts/m4-verify-light.svg">
+</picture>
 
-| Variant | `slh-dsa` 1T | `mach205` CPU 1T | `mach205` CPU MT (stateless) | `mach205` ROCm GPU (stateless / +cache) | `mach205` 1T Verify | `mach205` Batch Verify (GPU+CPU) |
-|---|---:|---:|---:|---:|---:|---:|
-| **`SHA2-128s`** | 111.5 ms | **14.49 ms** (`7.7×`) | **0.939 ms** (`118.7×`) | **0.490 ms** (`227.6×`) / **0.371 ms** (`300.5×`) | **29.0 µs** (`4.5×`) | **1,285.4k/s** (`6.2×` vs 32T) |
-| **`SHA2-128f`** | 5.30 ms | **0.818 ms** (`6.5×`) | **71 µs** (`74.6×`) | **66 µs** (`80.3×`, CPU +d5) | **77.0 µs** (`4.7×`) | **369.3k/s** (`5.3×` vs 32T) |
-| **`SHAKE-128s`** | 524.4 ms | **46.96 ms** (`11.2×`) | **3.148 ms** (`166.6×`) | **1.537 ms** (`341.2×`) / **1.166 ms** (`449.7×`) | **85.0 µs** (`5.8×`) | **549.6k/s** (`16.0×` vs 32T) |
-| **`SHAKE-128f`** | 25.29 ms | **2.31 ms** (`10.9×`) | **179 µs** (`141.3×`) | **180 µs** (`140.5×`) | **211.0 µs** (`6.5×`) | **169.4k/s** (`14.4×` vs 32T) |
+### AMD Strix Halo Zen 5 + Radeon 8060S (`gfx1151`)
 
-Full tables—including `fips205 0.5.0`, `OpenSSL 4.x`, cached hypertree layers, batch signing (`B = 16`), pure-CPU `verify_batch`, and `--no-default-features` portable benchmarks—live in [**BENCHMARKS.md**](https://github.com/BrianBland/mach205/blob/main/BENCHMARKS.md).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BrianBland/mach205/main/docs/charts/zen5-sign-128s-dark.svg">
+  <img alt="AMD Strix Halo Zen 5 and ROCm GPU SLH-DSA-128s signing latency comparison" src="https://raw.githubusercontent.com/BrianBland/mach205/main/docs/charts/zen5-sign-128s-light.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BrianBland/mach205/main/docs/charts/zen5-verify-dark.svg">
+  <img alt="AMD Strix Halo Zen 5 and ROCm GPU verification latency and batch throughput" src="https://raw.githubusercontent.com/BrianBland/mach205/main/docs/charts/zen5-verify-light.svg">
+</picture>
+
+Full numeric tables—including `128f` signing, batch signing (`B = 16`), cached hypertree layers, `--no-default-features` safe portable results, and reproduction commands—live in [**BENCHMARKS.md**](https://github.com/BrianBland/mach205/blob/main/BENCHMARKS.md).
 
 ---
 

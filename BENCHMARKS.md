@@ -15,11 +15,16 @@ Hardware: 10 P-cores + 4 E-cores, ARMv8 `sha2`/`sha3`, 32-core Metal GPU.
 | Configuration | `SHA2-128s` Sign | vs `slh-dsa` | `SHA2-128s` Verify | vs `slh-dsa` | `SHA2-128f` Sign | vs `slh-dsa` | `SHA2-128f` Verify | vs `slh-dsa` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `fips205 0.5.0` (`+sha2/asm`) | 131.5 ms | 0.53× | 190 µs | 0.34× | 6.60 ms | 0.53× | 570 µs | 0.36× |
-| `OpenSSL 4.0.3` (ARMv8 asm) | 79.6 ms | 0.88× | 131 µs | 0.50× | 3.90 ms | 0.90× | 401 µs | 0.51× |
+| `fastslhdsa 0.1.0` (1T, hardened†) | 131.4 ms (`78.4` +d2) | 0.53× | 57.0 µs | 1.14× | 5.17 ms | 0.68× | 161.0 µs | 1.26× |
+| `OpenSSL 4.1.1` (ARMv8 asm) | 72.44 ms | 0.97× | 76.0 µs | 0.86× | 3.46 ms | 1.02× | 203.0 µs | 1.00× |
 | **`slh-dsa 0.2.0` (`+sha2/asm`, ref)** | **70.1 ms** | **1.0×** | **65.2 µs** | **1.0×** | **3.52 ms** | **1.0×** | **202.8 µs** | **1.0×** |
+| `rust-pq 0.2.0` (`platform-sha2`, 1T) | 35.53 ms | 1.97× | 42.4 µs | 1.54× | 1.69 ms | 2.08× | 115.0 µs | 1.76× |
 | **`mach205` CPU 1T** | **31.0 ms** (`30.5` min) | **2.3×** | **35.0 µs** (`33` min) | **1.9×** | **1.62 ms** (`1.45` min) | **2.2×** | **104.0 µs** (`92` min) | **2.0×** |
+| `fastslhdsa 0.1.0` (MT, hardened†) | 18.35 ms (`17.16` +d2, 14T) | 3.8× | *(see 1c)* | — | 864 µs (10T) | 4.1× | *(see 1c)* | — |
+| `rust-pq 0.2.0` (`parallel`, MT) | 3.73 ms (14T) | 18.8× | *(see 1c)* | — | 368 µs (14T) | 9.6× | *(see 1c)* | — |
 | **`mach205` CPU multi-core (stateless)** | **2.93 ms** (`2.84` min, 14T) | **23.9×** | *(see 1c)* | — | **203 µs** (`181` min, 10T) | **17.3×** | *(see 1c)* | — |
 | **`mach205` CPU multi-core (+cache)** | **2.55 ms** (`2.46` min, top) | **27.5×** | *(see 1c)* | — | **160 µs** (`146` min, d=5) | **22.0×** | *(see 1c)* | — |
+| `rust-pq 0.2.0` (`slhdsa-metal` GPU) | 1.38 ms | 50.8× | — | — | 476 µs | 7.4× | — | — |
 | **`mach205` Metal GPU + 10T (stateless)** | **0.953 ms** (`0.909` min) | **73.6×** | *(CPU faster for 1×)* | — | *(CPU faster for 1×)* | — | *(CPU faster for 1×)* | — |
 | **`mach205` Metal GPU + 10T (+cached top)** | **0.853 ms** (`0.797` min) | **82.2×** | — | — | — | — | — | — |
 | **`mach205` Metal GPU + 10T (+cache d=2)** | **0.826 ms** (`0.792` min) | **84.9×** | — | — | — | — | — | — |
@@ -29,24 +34,31 @@ Hardware: 10 P-cores + 4 E-cores, ARMv8 `sha2`/`sha3`, 32-core Metal GPU.
 | Configuration | `SHAKE-128s` Sign | vs `slh-dsa` | `SHAKE-128s` Verify | vs `slh-dsa` | `SHAKE-128f` Sign | vs `slh-dsa` | `SHAKE-128f` Verify | vs `slh-dsa` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `fips205 0.5.0` | 711.7 ms | 0.42× | 696 µs | 0.43× | 34.6 ms | 0.41× | 1,993 µs | 0.43× |
-| `OpenSSL 4.1.1` (ARMv8.2 `sha3` asm) | 328.6 ms | 0.92× | 307 µs | 0.97× | 15.9 ms | 0.90× | 933 µs | 0.93× |
+| `fastslhdsa 0.1.0` (1T, hardened†) | 390.6 ms (`293.3` +d2) | 0.77× | 195.0 µs | 1.53× | 22.11 ms | 0.65× | 641.0 µs | 1.35× |
+| `OpenSSL 4.1.1` (ARMv8.2 `sha3` asm) | 382.1 ms | 0.79× | 336.0 µs | 0.89× | 19.63 ms | 0.73× | 1,472 µs | 0.59× |
 | **`slh-dsa 0.2.0` (ref)** | **301.6 ms** | **1.0×** | **297.4 µs** | **1.0×** | **14.3 ms** | **1.0×** | **864.5 µs** | **1.0×** |
+| `rust-pq 0.2.0` (`platform-sha2`, 1T) | 123.4 ms | 2.44× | 168.4 µs | 1.77× | 6.57 ms | 2.18× | 536.3 µs | 1.61× |
 | **`mach205` CPU 1T (3-way `sha3`+GPR)** | **124.4 ms** (`121.1` min) | **2.4×** | **129.0 µs** (`128` min) | **2.3×** | **5.80 ms** (`5.58` min) | **2.5×** | **355.0 µs** (`350` min) | **2.4×** |
+| `fastslhdsa 0.1.0` (MT, hardened†) | 40.44 ms (`32.2` +d2, 14T) | 7.5× | *(see 1c)* | — | 3.20 ms (10T) | 4.5× | *(see 1c)* | — |
+| `rust-pq 0.2.0` (`parallel`, MT) | 16.64 ms (14T) | 18.1× | *(see 1c)* | — | 1.39 ms (14T) | 10.3× | *(see 1c)* | — |
 | **`mach205` CPU multi-core (stateless)** | **12.2 ms** (`11.6` min, 14T) | **24.7×** | *(see 1c)* | — | **654 µs** (`639` min, 10T) | **21.9×** | *(see 1c)* | — |
 | **`mach205` CPU multi-core (+cache)** | **10.4 ms** (`10.1` min, top) | **29.0×** | *(see 1c)* | — | **571 µs** (`514` min, d=5) | **25.0×** | *(see 1c)* | — |
+| `rust-pq 0.2.0` (`slhdsa-metal` GPU) | 4.46 ms | 67.6× | — | — | 801 µs | 17.9× | — | — |
 | **`mach205` Metal GPU (stateless)** | **2.44 ms** (`2.37` min, 14T) | **123.6×** | *(CPU faster for 1×)* | — | **443 µs** (`396` min, 10T) | **32.3×** | *(CPU faster for 1×)* | — |
 | **`mach205` Metal GPU (+cached)** | **2.10 ms** (`top`) / **1.798 ms** (`d=2`) | **143.6× / 167.7×** | — | — | **424 µs** (`370` min, d=5) | **33.7×** | — | — |
 
-### 1c. Batch Signing & Distinct-Key Batch Verification (`mach205` vs. 14T `slh-dsa 0.2.0`)
+> †`fastslhdsa 0.1.0` enables fault-injection hardening by default (recomputing every FORS/XMSS root twice + validating SK / verifying before release, ~2× signing work; verification has no hardening overhead). Measured using the official `fastslhdsa-0.1.0-aarch64-macos` release archive (`cpu_variant=sha2`).
 
-Head-to-head on the exact same 14-thread AMP `FastPool` (`examples/bench_batch.rs`): Batch Sign (`B = 16`, stateless) and Distinct-Key Batch Verify (distinct public keys, messages, and signatures across `B = 1,024` for `128f` and `B = 4,096` for `128s`, verifying all verdicts end-to-end).
+### 1c. Batch Signing & Distinct-Key Batch Verification (`mach205` vs. `rust-pq` & `slh-dsa`)
 
-| Variant | `slh-dsa` 14T BatchSign | `mach205` GPU BatchSign (stateless) | **MT Sign Speedup** | `slh-dsa` 14T BatchVerify | `mach205` 14T CPU `verify_batch` | `mach205` `MetalVerifyEngine` (GPU+CPU) | **MT Verify Speedup** |
+Head-to-head on Apple M4 Max: Batch Sign (`B = 16`, stateless) and Distinct-Key Batch Verify (`B = 1,024` for `128f`, `B = 4,096` for `128s`, verifying all verdicts end-to-end).
+
+| Variant | `slh-dsa` 14T BatchSign | `rust-pq` Metal GPU B=16 | `mach205` BatchSign (stateless) | `slh-dsa` 14T BatchVerify | `rust-pq` 14T `verify_batch` | `mach205` 14T CPU `verify_batch` | `mach205` `MetalVerifyEngine` (GPU+CPU) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **`SHA2-128s`** | 8.98 ms/sig (`111`/s) | **0.819 ms/sig** (`1,221`/s; cached **`0.705 ms`**) | **11.0×** (`12.7×`) | 7.36 µs/sig (`135.9k`/s) | 3.67 µs/sig (`272.6k`/s, **2.0×**) | **1.40 µs/sig** (**`712.9k`/s**, min `1.36 µs`) | **5.2×** |
-| **`SHA2-128f`** | 426.9 µs/sig (`2,342`/s) | **166.4 µs/sig** (`6,009`/s, min `149 µs`) | **2.6×** | 22.29 µs/sig (`44.9k`/s) | 11.42 µs/sig (`87.6k`/s, **2.0×**) | **6.11 µs/sig** (**`163.6k`/s**, min `5.57 µs`) | **3.6×** |
-| **`SHAKE-128s`** | 42.46 ms/sig (`24`/s) | **2.185 ms/sig** (`458`/s, min `2.16 ms`) | **19.4×** | 28.83 µs/sig (`34.7k`/s) | 12.50 µs/sig (`80.0k`/s, **2.3×**) | **2.59 µs/sig** (**`385.9k`/s**, min `2.55 µs`) | **11.1×** |
-| **`SHAKE-128f`** | 1.922 ms/sig (`520`/s) | **232 µs/sig** (`4,309`/s) | **8.3×** | 88.56 µs/sig (`11.3k`/s) | 42.13 µs/sig (`23.7k`/s, **2.1×**) | **9.00 µs/sig** (**`111.1k`/s**, min `8.95 µs`) | **9.8×** |
+| **`SHA2-128s`** | 8.98 ms/sig (`111`/s) | 1.08 ms/sig (`928`/s) | **0.819 ms/sig** (`1,221`/s; +top **`0.705 ms`**) | 7.36 µs/sig (`135.9k`/s) | 4.10 µs/sig (`244.2k`/s) | 3.67 µs/sig (`272.6k`/s) | **1.40 µs/sig** (**`712.9k`/s**, `5.2×` vs `slh-dsa`) |
+| **`SHA2-128f`** | 426.9 µs/sig (`2,342`/s) | **76.8 µs/sig** (`13,028`/s, GPU) | 166.4 µs/sig (`6,009`/s, CPU) | 22.29 µs/sig (`44.9k`/s) | 11.52 µs/sig (`86.8k`/s) | 11.42 µs/sig (`87.6k`/s) | **6.11 µs/sig** (**`163.6k`/s**, `3.6×` vs `slh-dsa`) |
+| **`SHAKE-128s`** | 42.46 ms/sig (`24`/s) | 4.71 ms/sig (`213`/s) | **2.185 ms/sig** (`458`/s, GPU) | 28.83 µs/sig (`34.7k`/s) | 22.52 µs/sig (`44.4k`/s) | 12.50 µs/sig (`80.0k`/s) | **2.59 µs/sig** (**`385.9k`/s**, `11.1×` vs `slh-dsa`) |
+| **`SHAKE-128f`** | 1.922 ms/sig (`520`/s) | 254 µs/sig (`3,937`/s) | **232 µs/sig** (`4,309`/s, GPU) | 88.56 µs/sig (`11.3k`/s) | 53.19 µs/sig (`18.8k`/s) | 42.13 µs/sig (`23.7k`/s) | **9.00 µs/sig** (**`111.1k`/s**, `9.8×` vs `slh-dsa`) |
 
 ---
 

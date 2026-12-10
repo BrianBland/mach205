@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="370" viewBox="0 0 920 370" role="img" aria-label="Apple M4 Max — Verification Latency &amp; Batch Throughput">
+  <style>
+    .t { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #111827; font-weight: 700; font-size: 16px; }
+    .sub { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #4b5563; font-size: 12px; }
+    .pt { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #111827; font-weight: 600; font-size: 13px; }
+    .lbl { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #4b5563; font-size: 11.5px; }
+    .lblb { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #111827; font-weight: 600; font-size: 11.5px; }
+    .val { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #111827; font-size: 11px; font-weight: 600; }
+    .valm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #4b5563; font-size: 11px; }
+    .ax { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; fill: #6b7280; font-size: 10.5px; }
+    .leg { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; fill: #4b5563; font-size: 11px; }
+  </style>
+  <rect x="0.5" y="0.5" width="919" height="369" rx="14" fill="#ffffff" stroke="#e5e7eb"/>
+  <text x="24" y="34" class="t">Apple M4 Max — Verification Latency &amp; Batch Throughput</text>
+  <text x="24" y="53" class="sub">Measured head-to-head on M4 Max. Left: 1T verify (log µs, lower is better). Right: distinct-key batch verify (k sigs/s, higher is better).</text>
+  <text x="24" y="82" class="pt">1T Verify Latency (µs, lower is better)</text>
+  <rect x="24.0" y="94" width="9" height="9" rx="2" fill="#2563eb"/>
+  <text x="37.0" y="102" class="leg">mach205</text>
+  <rect x="95.8" y="94" width="9" height="9" rx="2" fill="#7c3aed"/>
+  <text x="108.8" y="102" class="leg">rust-pq</text>
+  <rect x="166.1" y="94" width="9" height="9" rx="2" fill="#d97706"/>
+  <text x="179.1" y="102" class="leg">fastslhdsa</text>
+  <rect x="251.8" y="94" width="9" height="9" rx="2" fill="#9ca3af"/>
+  <text x="264.8" y="102" class="leg">slh-dsa</text>
+  <rect x="319.8" y="94" width="9" height="9" rx="2" fill="#0d9488"/>
+  <text x="332.8" y="102" class="leg">OpenSSL</text>
+  <line x1="66" y1="326.0" x2="442" y2="326.0" stroke="#e5e7eb" stroke-dasharray="2 3"/>
+  <text x="60" y="329.5" text-anchor="end" class="ax">20</text>
+  <line x1="66" y1="285.4" x2="442" y2="285.4" stroke="#e5e7eb" stroke-dasharray="2 3"/>
+  <text x="60" y="288.9" text-anchor="end" class="ax">50</text>
+  <line x1="66" y1="254.7" x2="442" y2="254.7" stroke="#e5e7eb" stroke-dasharray="2 3"/>
+  <text x="60" y="258.2" text-anchor="end" class="ax">100</text>
+  <line x1="66" y1="224.0" x2="442" y2="224.0" stroke="#e5e7eb" stroke-dasharray="2 3"/>
+  <text x="60" y="227.5" text-anchor="end" class="ax">200</text>
+  <line x1="66" y1="183.4" x2="442" y2="183.4" stroke="#e5e7eb" stroke-dasharray="2 3"/>
+  <text x="60" y="186.9" text-anchor="end" class="ax">500</text>
+  <line x1="66" y1="122.0" x2="442" y2="122.0" stroke="#e5e7eb" stroke-dasharray="2 3"/>
+  <text x="60" y="125.5" text-anchor="end" class="ax">2000</text>
+  <rect x="78.0" y="301.2" width="11.6" height="24.8" rx="2.5" fill="#2563eb"/>
+  <rect x="92.6" y="292.7" width="11.6" height="33.3" rx="2.5" fill="#7c3aed"/>
+  <rect x="107.2" y="279.6" width="11.6" height="46.4" rx="2.5" fill="#d97706"/>
+  <rect x="121.8" y="273.7" width="11.6" height="52.3" rx="2.5" fill="#9ca3af"/>
+  <rect x="136.4" y="266.9" width="11.6" height="59.1" rx="2.5" fill="#0d9488"/>
+  <text x="113.0" y="344" text-anchor="middle" class="lblb">SHA2-128s</text>
+  <rect x="172.0" y="253.0" width="11.6" height="73.0" rx="2.5" fill="#2563eb"/>
+  <rect x="186.6" y="248.5" width="11.6" height="77.5" rx="2.5" fill="#7c3aed"/>
+  <rect x="201.2" y="233.6" width="11.6" height="92.4" rx="2.5" fill="#d97706"/>
+  <rect x="215.8" y="223.4" width="11.6" height="102.6" rx="2.5" fill="#9ca3af"/>
+  <rect x="230.4" y="223.3" width="11.6" height="102.7" rx="2.5" fill="#0d9488"/>
+  <text x="207.0" y="344" text-anchor="middle" class="lblb">SHA2-128f</text>
+  <rect x="266.0" y="243.4" width="11.6" height="82.6" rx="2.5" fill="#2563eb"/>
+  <rect x="280.6" y="231.6" width="11.6" height="94.4" rx="2.5" fill="#7c3aed"/>
+  <rect x="295.2" y="225.1" width="11.6" height="100.9" rx="2.5" fill="#d97706"/>
+  <rect x="309.8" y="206.4" width="11.6" height="119.6" rx="2.5" fill="#9ca3af"/>
+  <rect x="324.4" y="201.0" width="11.6" height="125.0" rx="2.5" fill="#0d9488"/>
+  <text x="301.0" y="344" text-anchor="middle" class="lblb">SHAKE-128s</text>
+  <rect x="360.0" y="198.6" width="11.6" height="127.4" rx="2.5" fill="#2563eb"/>
+  <rect x="374.6" y="180.3" width="11.6" height="145.7" rx="2.5" fill="#7c3aed"/>
+  <rect x="389.2" y="172.4" width="11.6" height="153.6" rx="2.5" fill="#d97706"/>
+  <rect x="403.8" y="159.2" width="11.6" height="166.8" rx="2.5" fill="#9ca3af"/>
+  <rect x="418.4" y="135.6" width="11.6" height="190.4" rx="2.5" fill="#0d9488"/>
+  <text x="395.0" y="344" text-anchor="middle" class="lblb">SHAKE-128f</text>
+  <text x="83.8" y="296.2" text-anchor="middle" class="val">35</text>
+  <text x="177.8" y="248.0" text-anchor="middle" class="val">104</text>
+  <text x="271.8" y="238.4" text-anchor="middle" class="val">129</text>
+  <text x="365.8" y="193.6" text-anchor="middle" class="val">355</text>
+  <text x="472" y="82" class="pt">Distinct-Key Batch Verify (k sigs/s, higher is better)</text>
+  <rect x="472.0" y="94" width="9" height="9" rx="2" fill="#2563eb"/>
+  <text x="485.0" y="102" class="leg">mach205 GPU</text>
+  <rect x="569.6" y="94" width="9" height="9" rx="2" fill="#0891b2"/>
+  <text x="582.6" y="102" class="leg">mach205 CPU</text>
+  <rect x="667.2" y="94" width="9" height="9" rx="2" fill="#7c3aed"/>
+  <text x="680.2" y="102" class="leg">rust-pq CPU</text>
+  <rect x="763.3" y="94" width="9" height="9" rx="2" fill="#9ca3af"/>
+  <text x="776.3" y="102" class="leg">slh-dsa CPU</text>
+  <line x1="514" y1="326.0" x2="890" y2="326.0" stroke="#e5e7eb" stroke-dasharray="2 3"/>
+  <text x="508" y="329.5" text-anchor="end" class="ax">0</text>
+  <line x1="514" y1="275.0" x2="890" y2="275.0" stroke="#e5e7eb" stroke-dasharray="2 3"/>
+  <text x="508" y="278.5" text-anchor="end" class="ax">200</text>
+  <line x1="514" y1="224.0" x2="890" y2="224.0" stroke="#e5e7eb" stroke-dasharray="2 3"/>
+  <text x="508" y="227.5" text-anchor="end" class="ax">400</text>
+  <line x1="514" y1="173.0" x2="890" y2="173.0" stroke="#e5e7eb" stroke-dasharray="2 3"/>
+  <text x="508" y="176.5" text-anchor="end" class="ax">600</text>
+  <line x1="514" y1="122.0" x2="890" y2="122.0" stroke="#e5e7eb" stroke-dasharray="2 3"/>
+  <text x="508" y="125.5" text-anchor="end" class="ax">800</text>
+  <rect x="526.0" y="144.2" width="15.2" height="181.8" rx="2.5" fill="#2563eb"/>
+  <rect x="544.2" y="256.5" width="15.2" height="69.5" rx="2.5" fill="#0891b2"/>
+  <rect x="562.5" y="263.7" width="15.2" height="62.3" rx="2.5" fill="#7c3aed"/>
+  <rect x="580.8" y="291.3" width="15.2" height="34.7" rx="2.5" fill="#9ca3af"/>
+  <text x="561.0" y="344" text-anchor="middle" class="lblb">SHA2-128s</text>
+  <rect x="620.0" y="284.3" width="15.2" height="41.7" rx="2.5" fill="#2563eb"/>
+  <rect x="638.2" y="303.7" width="15.2" height="22.3" rx="2.5" fill="#0891b2"/>
+  <rect x="656.5" y="303.9" width="15.2" height="22.1" rx="2.5" fill="#7c3aed"/>
+  <rect x="674.8" y="314.6" width="15.2" height="11.4" rx="2.5" fill="#9ca3af"/>
+  <text x="655.0" y="344" text-anchor="middle" class="lblb">SHA2-128f</text>
+  <rect x="714.0" y="227.6" width="15.2" height="98.4" rx="2.5" fill="#2563eb"/>
+  <rect x="732.2" y="305.6" width="15.2" height="20.4" rx="2.5" fill="#0891b2"/>
+  <rect x="750.5" y="314.7" width="15.2" height="11.3" rx="2.5" fill="#7c3aed"/>
+  <rect x="768.8" y="317.2" width="15.2" height="8.8" rx="2.5" fill="#9ca3af"/>
+  <text x="749.0" y="344" text-anchor="middle" class="lblb">SHAKE-128s</text>
+  <rect x="808.0" y="297.7" width="15.2" height="28.3" rx="2.5" fill="#2563eb"/>
+  <rect x="826.2" y="320.0" width="15.2" height="6.0" rx="2.5" fill="#0891b2"/>
+  <rect x="844.5" y="321.2" width="15.2" height="4.8" rx="2.5" fill="#7c3aed"/>
+  <rect x="862.8" y="323.1" width="15.2" height="2.9" rx="2.5" fill="#9ca3af"/>
+  <text x="843.0" y="344" text-anchor="middle" class="lblb">SHAKE-128f</text>
+  <text x="533.6" y="139.2" text-anchor="middle" class="val">713k/s</text>
+  <text x="627.6" y="279.3" text-anchor="middle" class="val">164k/s</text>
+  <text x="721.6" y="222.6" text-anchor="middle" class="val">386k/s</text>
+  <text x="815.6" y="292.7" text-anchor="middle" class="val">111k/s</text>
+</svg>

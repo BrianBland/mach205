@@ -209,7 +209,7 @@ impl<P: Sha2Cat1Params> CachedHypertreeShake<P> {
             let flat = SyncUnsafeSlice::new(vec![[0u64; 2]; num_trees * stride]);
 
             if num_trees == 1 {
-                #[cfg(target_arch = "x86_64")]
+                #[cfg(not(all(feature = "simd", target_arch = "aarch64")))]
                 {
                     let groups = l / 8;
                     pool.run_tasks(groups, &|g: usize| {
@@ -221,7 +221,7 @@ impl<P: Sha2Cat1Params> CachedHypertreeShake<P> {
                         }
                     });
                 }
-                #[cfg(not(target_arch = "x86_64"))]
+                #[cfg(all(feature = "simd", target_arch = "aarch64"))]
                 {
                     let groups = l.div_ceil(3);
                     pool.run_tasks(groups, &|g: usize| {
@@ -250,7 +250,7 @@ impl<P: Sha2Cat1Params> CachedHypertreeShake<P> {
             } else {
                 pool.run_tasks(num_trees, &|tree_idx: usize| {
                     let base = tree_idx * stride;
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(not(all(feature = "simd", target_arch = "aarch64")))]
                     {
                         let mut leaf = 0usize;
                         while leaf + 8 <= l {
@@ -268,7 +268,7 @@ impl<P: Sha2Cat1Params> CachedHypertreeShake<P> {
                             leaf += 8;
                         }
                     }
-                    #[cfg(not(target_arch = "x86_64"))]
+                    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
                     {
                         let mut leaf = 0usize;
                         while leaf + 3 <= l {
@@ -534,7 +534,7 @@ impl<P: Sha2Cat1Params> ShakeSigningKey<P> {
             let mut leaves = vec![[0u64; 2]; P::XMSS_LEAVES];
             let mut tbl = [[[0u64; 2]; 16]; LEN];
             let mut leaf = 0usize;
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(not(all(feature = "simd", target_arch = "aarch64")))]
             while leaf + 8 <= P::XMSS_LEAVES {
                 let cap = if (leaf_j as usize) >= leaf && (leaf_j as usize) < leaf + 8 {
                     Some(((leaf_j as usize) - leaf, &mut tbl))
@@ -630,9 +630,9 @@ impl<P: Sha2Cat1Params> ShakeSigningKey<P> {
         let layers = &layers_arr[..P::D];
         let cache_depth = cache.map(|c| c.depth()).unwrap_or(0);
         let active_layers = P::D - cache_depth;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(not(all(feature = "simd", target_arch = "aarch64")))]
         let group_size = 8usize;
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(all(feature = "simd", target_arch = "aarch64"))]
         let group_size = 3usize;
         let groups_per_layer = P::XMSS_LEAVES.div_ceil(group_size);
         let total_leaf_groups = active_layers * groups_per_layer;
@@ -644,9 +644,9 @@ impl<P: Sha2Cat1Params> ShakeSigningKey<P> {
         let wots_tables = SyncUnsafeSlice::new(vec![[[[0u64; 2]; 16]; LEN]; active_layers]);
         let cached_wots_sigs = SyncUnsafeSlice::new(vec![[[0u64; 2]; LEN]; cache_depth.max(1)]);
         let boundary_table = SyncUnsafeSlice::new(vec![[[[0u64; 2]; 16]; LEN]; 1]);
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(not(all(feature = "simd", target_arch = "aarch64")))]
         let fused_xmss_roots = SyncUnsafeSlice::new(vec![[0u64; 2]; 22]);
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(not(all(feature = "simd", target_arch = "aarch64")))]
         let fused_xmss_auths = SyncUnsafeSlice::new(vec![[0u64; 2]; 22 * 9]);
 
         let ap = shake_adrs_lanes(0, idx_tree, ADRS_FORS_PRF, idx_leaf, 0, 0);
@@ -706,7 +706,7 @@ impl<P: Sha2Cat1Params> ShakeSigningKey<P> {
                 let g = idx % groups_per_layer;
                 let base_leaf = g * group_size;
                 let (tree_j, leaf_j) = layers[j];
-                #[cfg(target_arch = "x86_64")]
+                #[cfg(not(all(feature = "simd", target_arch = "aarch64")))]
                 if base_leaf + 8 <= P::XMSS_LEAVES {
                     let res = if (leaf_j as usize) >= base_leaf && (leaf_j as usize) < base_leaf + 8 {
                         unsafe {
@@ -857,13 +857,13 @@ impl<P: Sha2Cat1Params> ShakeSigningKey<P> {
         let mut xmss_roots = [[0u64; 2]; 22];
         let mut xmss_auths = [[0u64; 2]; 22 * 9];
 
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(not(all(feature = "simd", target_arch = "aarch64")))]
         let fused_done = P::XMSS_LEAVES == 8 && P::HP == 3;
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(all(feature = "simd", target_arch = "aarch64"))]
         let fused_done = false;
 
         if fused_done {
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(not(all(feature = "simd", target_arch = "aarch64")))]
             {
                 let fr = fused_xmss_roots.into_inner();
                 let fa = fused_xmss_auths.into_inner();
@@ -1009,7 +1009,7 @@ pub fn verify_shake<P: Sha2Cat1Params>(
     let mut fors_roots = [[0u64; 2]; 33];
     let tree_stride = (1 + P::A) * N;
     let mut t = 0usize;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(not(all(feature = "simd", target_arch = "aarch64")))]
     while t + 2 <= P::K {
         let batch = (P::K - t).min(8);
         let mut idxs = [0u32; 8];
@@ -1111,7 +1111,7 @@ pub fn verify_batch_shake<P: Sha2Cat1Params>(
     }
     let mut results = vec![false; n];
     let res_ptr = results.as_mut_ptr() as usize;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     if n >= ((pool.num_threads() / 2).max(1) * 8) && std::is_x86_feature_detected!("avx512f") {
         let tiles = n / 8;
         let tail_start = tiles * 8;

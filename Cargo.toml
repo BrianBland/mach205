@@ -32,6 +32,7 @@ sha2 = { version = "0.10", features = ["asm"] }
 slh-dsa = "0.2.0"
 
 [features]
-default = []
+default = ["simd"]
+simd = []
 metal-gpu = ["dep:metal", "dep:objc"]
 rocm-gpu = []

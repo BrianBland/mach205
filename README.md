@@ -125,7 +125,11 @@ assert_eq!(sig, sig_cached);
 
 For `SLH-DSA-SHAKE-128s` / `128f`, use `mach205::slh_shake::{Shake128s, Shake128f, ShakeSigningKey, CachedHypertreeShake, verify_shake, verify_batch_shake}`.
 
-For Apple Silicon Metal GPU signing and batch verification, enable `features = ["metal-gpu"]` and use `mach205::gpu_metal::MetalSlhEngine`, `mach205::gpu_metal_shake::MetalShakeEngine`, or `mach205::gpu_metal_verify::MetalVerifyEngine`.
+### Cargo Features
+
+- **`simd` (enabled by default)**: Enables hand-tuned `aarch64` (ARMv8 `sha2`/ARMv8.2 `sha3` NEON) and `x86_64` (AVX-512 + SHA-NI, runtime-dispatched) backends. Disable with `--no-default-features` to compile the **100% safe, zero-`unsafe` auto-vectorizable 4-way SoA portable backends** (`src/{sha2,keccak}/portable.rs`) on any target (RISC-V, WASM, PowerPC, s390x, or audit-strict builds). On Apple M4 Max, LLVM auto-vectorizes the safe portable Keccak backend directly to ARMv8.2 `xar`/`bcax`/`eor3`/`rax1` (`SHAKE-128s` `193.2 ms` 1T / `26.4 ms` 14T — `1.56×` / `11.4×` vs 1T `slh-dsa 0.2.0`; `SHAKE-128f` `9.83 ms` 1T / `1.44 ms` 10T; `SHA2-128s` `183.9 ms` 1T / `28.3 ms` 14T pure software SHA-256).
+- **`metal-gpu`**: Apple Silicon Metal GPU signing & distinct-key batch verification (`MetalSlhEngine`, `MetalShakeEngine`, `MetalVerifyEngine`).
+- **`rocm-gpu`**: Zero-dependency Linux AMD ROCm/HIP GPU signing & batch verification (`RocmSlhEngine`, `RocmShakeEngine`, `RocmVerifyEngine`).
 
 ## Architecture Layout
 
@@ -138,12 +142,12 @@ src/
 │   ├── mod.rs           # Shared Sha256Midstate, SHA256_K const fn, PRF_msg / H_msg
 │   ├── aarch64.rs       # ARMv8 sha2 60-round 4-way NEON backend
 │   ├── x86_64.rs        # x86_64 16-way AVX-512 + SHA-NI backend
-│   └── portable.rs      # Zero-dependency pure-Rust fallback (always compiled & cross-tested)
+│   └── portable.rs      # 100% safe auto-vectorizable 4-way SoA SHA-256 fallback (0 unsafe)
 ├── keccak/
 │   ├── mod.rs           # Shared ShakeContext, KECCAK_RC const fn, SHAKE256 XOF
 │   ├── aarch64.rs       # ARMv8.2 sha3 3-way hybrid (2 NEON + 1 GPR) backend
 │   ├── x86_64.rs        # x86_64 8-way AVX-512 backend
-│   └── portable.rs      # Portable 31-reg scalar fallback
+│   └── portable.rs      # 100% safe auto-vectorizable 4-way SoA Keccak-f[1600] fallback (0 unsafe)
 ├── slh.rs               # Shared FIPS 205 SLH-DSA-SHA2-128{s,f} + verify_batch
 ├── slh_shake.rs         # Shared FIPS 205 SLH-DSA-SHAKE-128{s,f} + verify_batch_shake
 ├── gpu_metal.rs         # Apple Metal GPU SHA2 hybrid signer

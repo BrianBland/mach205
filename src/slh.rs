@@ -445,7 +445,7 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
             let mut leaves = vec![[0u32; 4]; P::XMSS_LEAVES];
             let mut tbl = [[[0u32; 4]; 16]; LEN];
             let mut leaf = 0usize;
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             while leaf + 16 <= P::XMSS_LEAVES {
                 let res = if (leaf_j as usize) >= leaf && (leaf_j as usize) < leaf + 16 {
                     self.midstate.wots_pkgen_16leaves(
@@ -521,9 +521,9 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
             parse_digest_stack::<P>(&digest_buf[..P::M]);
         let layers = &layers_arr[..P::D];
         let active_layers = if cached_top.is_some() { P::D - 1 } else { P::D };
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         let batch_width = if P::XMSS_LEAVES >= 16 { 16usize } else { 4usize };
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
         let batch_width = 4usize;
         let leaf_batches_per_layer = P::XMSS_LEAVES / batch_width;
         let total_leaf_batches = active_layers * leaf_batches_per_layer;
@@ -535,9 +535,9 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
         let wots_tables = SyncUnsafeSlice::new(vec![[[[0u32; 4]; 16]; LEN]; active_layers]);
 
         let fors_first = P::A >= 10;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         let split_tail = !fors_first && total_leaf_batches >= 4 && !std::is_x86_feature_detected!("avx512f");
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
         let split_tail = !fors_first && total_leaf_batches >= 4;
         let coarse_batches = if split_tail { total_leaf_batches - 4 } else { total_leaf_batches };
         let tail_leaves = if split_tail { 16 } else { 0 };
@@ -566,7 +566,7 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
                     let j = idx / leaf_batches_per_layer;
                     let base_leaf = (idx % leaf_batches_per_layer) * batch_width;
                     let (tree_j, leaf_j) = layers[j];
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                     if batch_width == 16 {
                         let res = if (leaf_j as usize) >= base_leaf && (leaf_j as usize) < base_leaf + 16 {
                             unsafe {
@@ -816,9 +816,9 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
             parse_digest_stack::<P>(&digest_buf[..P::M]);
         let layers = &layers_arr[..P::D];
         let active_layers = P::D - cache.depth();
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         let batch_width = if P::XMSS_LEAVES >= 16 { 16usize } else { 4usize };
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
         let batch_width = 4usize;
         let leaf_batches_per_layer = P::XMSS_LEAVES / batch_width;
         let total_leaf_batches = active_layers * leaf_batches_per_layer;
@@ -832,9 +832,9 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
         let boundary_table = SyncUnsafeSlice::new(vec![[[[0u32; 4]; 16]; LEN]; 1]);
 
         let fors_first = P::A >= 10;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         let split_tail = !fors_first && total_leaf_batches >= 4 && !std::is_x86_feature_detected!("avx512f");
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
         let split_tail = !fors_first && total_leaf_batches >= 4;
         let coarse_batches = if split_tail { total_leaf_batches - 4 } else { total_leaf_batches };
         let tail_leaves = if split_tail { 16 } else { 0 };
@@ -896,7 +896,7 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
                     let j = idx / leaf_batches_per_layer;
                     let base_leaf = (idx % leaf_batches_per_layer) * batch_width;
                     let (tree_j, leaf_j) = layers[j];
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                     if batch_width == 16 {
                         let res = if (leaf_j as usize) >= base_leaf && (leaf_j as usize) < base_leaf + 16 {
                             unsafe {
@@ -1257,7 +1257,7 @@ pub fn verify<P: Sha2Cat1Params>(pk: &[u8; 32], ctx: &[u8], msg: &[u8], sig: &[u
     let mut fors_roots = [[0u32; 4]; 33];
     let tree_stride = (1 + P::A) * N;
     let mut t = 0usize;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     while t + 4 <= P::K {
         let batch = (P::K - t).min(16);
         let mut idxs = [0u32; 16];
@@ -1357,7 +1357,7 @@ pub fn verify_batch<P: Sha2Cat1Params>(
     }
     let mut results = vec![false; n];
     let res_ptr = results.as_mut_ptr() as usize;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     if n >= ((pool.num_threads() / 2).max(1) * 16) && std::is_x86_feature_detected!("avx512f") {
         let tiles = n / 16;
         let tail_start = tiles * 16;

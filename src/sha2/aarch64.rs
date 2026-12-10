@@ -1,6 +1,7 @@
 //! ARMv8 `sha2` hardware-accelerated 60-round 4-way NEON SHA-256 backend for Apple Silicon / AArch64.
 
 use super::*;
+use core::arch::aarch64::*;
 #[inline]
 #[target_feature(enable = "sha2")]
 /// # Safety

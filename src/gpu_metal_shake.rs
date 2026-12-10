@@ -266,9 +266,7 @@ impl MetalShakeEngine {
                     *(fors_sks_ptr as *mut ShakeNode).add(t) = sk_val;
                     *(fors_roots_ptr as *mut ShakeNode).add(t) = root;
                     let dst = (fors_auths_ptr as *mut ShakeNode).add(t * P::A);
-                    for k in 0..P::A {
-                        *dst.add(k) = auth[k];
-                    }
+                    core::ptr::copy_nonoverlapping(auth.as_ptr(), dst, P::A);
                 }
             } else {
                 let j = task_id - P::K + 1;
@@ -338,8 +336,8 @@ impl MetalShakeEngine {
             )
         };
 
-        for k in 0..P::HP {
-            sig.extend_from_slice(&shake_node_to_bytes(gpu_auths[k]));
+        for &a in &gpu_auths[..P::HP] {
+            sig.extend_from_slice(&shake_node_to_bytes(a));
         }
 
         for j in 1..P::D {
@@ -502,9 +500,7 @@ impl MetalShakeEngine {
                 *(sks_ptr as *mut ShakeNode).add(bi * P::K + t) = sk_val;
                 *(roots_ptr as *mut ShakeNode).add(bi * P::K + t) = root;
                 let dst = (auths_ptr as *mut ShakeNode).add((bi * P::K + t) * P::A);
-                for k in 0..P::A {
-                    *dst.add(k) = auth[k];
-                }
+                core::ptr::copy_nonoverlapping(auth.as_ptr(), dst, P::A);
             }
         });
 

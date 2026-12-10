@@ -17,7 +17,7 @@ const fn compute_k() -> [u32; 64] {
         let mut is_p = true;
         let mut d = 2u32;
         while d * d <= cand {
-            if cand % d == 0 {
+            if cand.is_multiple_of(d) {
                 is_p = false;
                 break;
             }

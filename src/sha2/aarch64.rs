@@ -3,6 +3,8 @@
 use super::*;
 #[inline]
 #[target_feature(enable = "sha2")]
+/// # Safety
+/// Caller must run on an `aarch64` CPU supporting the `sha2` target feature.
 pub unsafe fn sha256_compress_1way(
     init_abcd: uint32x4_t,
     init_efgh: uint32x4_t,
@@ -62,6 +64,8 @@ pub unsafe fn sha256_compress_1way(
 /// outputs of all 4 independent hashes.
 #[inline]
 #[target_feature(enable = "sha2")]
+/// # Safety
+/// Caller must run on an `aarch64` CPU supporting the `sha2` target feature.
 pub unsafe fn sha256_compress_4way_trunc16(
     init_abcd: uint32x4_t,
     init_efgh: uint32x4_t,
@@ -181,6 +185,8 @@ pub struct Sha256R4State {
 /// Precomputes the SHA-256 state after quad-round 0 (rounds 0..4) for 4 constant `m0` vectors.
 #[inline]
 #[target_feature(enable = "sha2")]
+/// # Safety
+/// Caller must run on an `aarch64` CPU supporting the `sha2` target feature.
 pub unsafe fn sha256_precompute_r4(
     init_abcd: uint32x4_t,
     init_efgh: uint32x4_t,
@@ -192,13 +198,13 @@ pub unsafe fn sha256_precompute_r4(
         efgh: [[0; 4]; 4],
         m0: [[0; 4]; 4],
     };
-    for l in 0..4 {
-        let t = vaddq_u32(m0[l], k0);
+    for (l, &m) in m0.iter().enumerate() {
+        let t = vaddq_u32(m, k0);
         let a = vsha256hq_u32(init_abcd, init_efgh, t);
         let e = vsha256h2q_u32(init_efgh, init_abcd, t);
         vst1q_u32(out.abcd[l].as_mut_ptr(), a);
         vst1q_u32(out.efgh[l].as_mut_ptr(), e);
-        vst1q_u32(out.m0[l].as_mut_ptr(), m0[l]);
+        vst1q_u32(out.m0[l].as_mut_ptr(), m);
     }
     out
 }
@@ -340,6 +346,8 @@ macro_rules! sha256_4way_r4_inline {
 /// Requires `word6 < 65536` and `word7 < 65536` (holds for all 128s/128f WOTS and FORS indices).
 #[inline]
 #[target_feature(enable = "sha2")]
+/// # Safety
+/// Caller must run on an `aarch64` CPU supporting NEON (`aarch64`).
 pub unsafe fn pack_f_m1_m2(
     ch: uint32x4_t, // [0, 0, word6, word7]
     node: uint32x4_t,
@@ -359,6 +367,8 @@ pub unsafe fn pack_f_m1_m2(
 /// Pack `(height, tree_index, left, right)` into SHA-256 block words `(m1, m2, m3)` for `H` (`len = 944 bits`).
 #[inline]
 #[target_feature(enable = "sha2")]
+/// # Safety
+/// Caller must run on an `aarch64` CPU supporting NEON (`aarch64`).
 pub unsafe fn pack_h_m1_m2_m3(
     ch: uint32x4_t, // [0, 0, height, tree_index]
     left: uint32x4_t,
@@ -640,8 +650,8 @@ impl Sha256Midstate {
         let mut total = 0usize;
         for rem in (1u8..=15).rev() {
             let target_len = 15 - rem;
-            for c in 0..35usize {
-                if lens[c] == target_len {
+            for (c, &len) in lens.iter().enumerate() {
+                if len == target_len {
                     order[total] = c as u8;
                     total += 1;
                 }
@@ -669,12 +679,12 @@ impl Sha256Midstate {
             let mut active = 0usize;
             let mut min_rem = 255u8;
             let mut last_active = 0usize;
-            for l in 0..4 {
-                if lane_rem[l] > 0 {
+            for (l, &rem) in lane_rem.iter().enumerate() {
+                if rem > 0 {
                     active += 1;
                     last_active = l;
-                    if lane_rem[l] < min_rem {
-                        min_rem = lane_rem[l];
+                    if rem < min_rem {
+                        min_rem = rem;
                     }
                 }
             }
@@ -806,8 +816,8 @@ impl Sha256Midstate {
         let mut order = [0u8; 35];
         let mut total = 0usize;
         for rem in (1u8..=15).rev() {
-            for c in 0..35usize {
-                if lens[c] == rem {
+            for (c, &len) in lens.iter().enumerate() {
+                if len == rem {
                     order[total] = c as u8;
                     total += 1;
                 }
@@ -835,12 +845,12 @@ impl Sha256Midstate {
             let mut active = 0usize;
             let mut min_rem = 255u8;
             let mut last_active = 0usize;
-            for l in 0..4 {
-                if lane_rem[l] > 0 {
+            for (l, &rem) in lane_rem.iter().enumerate() {
+                if rem > 0 {
                     active += 1;
                     last_active = l;
-                    if lane_rem[l] < min_rem {
-                        min_rem = lane_rem[l];
+                    if rem < min_rem {
+                        min_rem = rem;
                     }
                 }
             }
@@ -1415,6 +1425,8 @@ unsafe fn sha256_slices_neon(slices: &[&[u8]]) -> [u8; 32] {
 /// 4-way interleaved ARMv8 SHA-256 full compression (returns both `abcd` and `efgh` for multi-block `T_l`).
 #[inline]
 #[target_feature(enable = "sha2")]
+/// # Safety
+/// Caller must run on an `aarch64` CPU supporting the `sha2` target feature.
 pub unsafe fn sha256_compress_4way_full(
     init_abcd: [uint32x4_t; 4],
     init_efgh: [uint32x4_t; 4],
@@ -1637,8 +1649,8 @@ impl Sha256Midstate {
             }
 
             let off = 22 + (c as usize) * 16;
-            for lane in 0..4 {
-                let be = vrev32q_u8(vreinterpretq_u8_u32(state[lane]));
+            for (lane, &st_lane) in state.iter().enumerate() {
+                let be = vrev32q_u8(vreinterpretq_u8_u32(st_lane));
                 vst1q_u8((*bufs_ptr.add(lane)).as_mut_ptr().add(off), be);
             }
         }

@@ -115,10 +115,11 @@ mod linux_affinity {
                                 }
                             }
                         }
-                    } else if let Ok(id) = part.parse::<usize>() {
-                        if id < 1024 && allowed.is_set(id) {
-                            group.push(id);
-                        }
+                    } else if let Ok(id) = part.parse::<usize>()
+                        && id < 1024
+                        && allowed.is_set(id)
+                    {
+                        group.push(id);
                     }
                 }
             }

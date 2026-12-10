@@ -10,6 +10,9 @@ pub const LEN: usize = LEN1 + LEN2; // 35
 pub const PK_LEN: usize = 2 * N; // 32
 pub const SK_LEN: usize = 4 * N; // 64
 
+/// Single verification input `(pk, ctx, msg, sig)` for batch verification APIs.
+pub type VerifyItem<'a> = (&'a [u8; 32], &'a [u8], &'a [u8], &'a [u8]);
+
 pub const ADRS_WOTS_HASH: u8 = 0;
 pub const ADRS_WOTS_PK: u8 = 1;
 pub const ADRS_TREE: u8 = 2;

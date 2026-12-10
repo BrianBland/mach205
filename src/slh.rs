@@ -412,14 +412,14 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
         let mut fors_sks = Vec::with_capacity(P::K);
         let mut fors_auths = Vec::with_capacity(P::K);
         let mut fors_roots = Vec::with_capacity(P::K);
-        for t in 0..P::K {
+        for (t, &fi) in fors_indices.iter().enumerate().take(P::K) {
             let (sk_val, auth, root) = compute_fors_tree::<P>(
                 &self.midstate,
                 self.sk_seed,
                 idx_tree,
                 idx_leaf,
                 t,
-                fors_indices[t],
+                fi,
             );
             fors_sks.push(sk_val);
             fors_auths.push(auth);
@@ -559,9 +559,7 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
                         *fors_sks.ptr().add(t) = sk_val;
                         *fors_roots.ptr().add(t) = root;
                         let ap = fors_auths.ptr().add(t * P::A);
-                        for k in 0..P::A {
-                            *ap.add(k) = auth[k];
-                        }
+                        core::ptr::copy_nonoverlapping(auth.as_ptr(), ap, P::A);
                     }
                 } else {
                     let idx = task_id - P::K;
@@ -592,9 +590,7 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
                         };
                         unsafe {
                             let dst = all_xmss_leaves.ptr().add(j * P::XMSS_LEAVES + base_leaf);
-                            for l in 0..16 {
-                                *dst.add(l) = res[l];
-                            }
+                            core::ptr::copy_nonoverlapping(res.as_ptr(), dst, 16);
                         }
                         return;
                     }
@@ -690,9 +686,7 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
                     *fors_sks.ptr().add(t) = sk_val;
                     *fors_roots.ptr().add(t) = root;
                     let ap = fors_auths.ptr().add(t * P::A);
-                    for k in 0..P::A {
-                        *ap.add(k) = auth[k];
-                    }
+                    core::ptr::copy_nonoverlapping(auth.as_ptr(), ap, P::A);
                 }
             }
         });
@@ -895,9 +889,7 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
                         *fors_sks.ptr().add(t) = sk_val;
                         *fors_roots.ptr().add(t) = root;
                         let ap = fors_auths.ptr().add(t * P::A);
-                        for k in 0..P::A {
-                            *ap.add(k) = auth[k];
-                        }
+                        core::ptr::copy_nonoverlapping(auth.as_ptr(), ap, P::A);
                     }
                 } else {
                     let idx = tid - P::K;
@@ -928,9 +920,7 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
                         };
                         unsafe {
                             let dst = all_xmss_leaves.ptr().add(j * P::XMSS_LEAVES + base_leaf);
-                            for l in 0..16 {
-                                *dst.add(l) = res[l];
-                            }
+                            core::ptr::copy_nonoverlapping(res.as_ptr(), dst, 16);
                         }
                         return;
                     }
@@ -1025,9 +1015,7 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
                     *fors_sks.ptr().add(t) = sk_val;
                     *fors_roots.ptr().add(t) = root;
                     let ap = fors_auths.ptr().add(t * P::A);
-                    for k in 0..P::A {
-                        *ap.add(k) = auth[k];
-                    }
+                    core::ptr::copy_nonoverlapping(auth.as_ptr(), ap, P::A);
                 }
             }
         });
@@ -1233,8 +1221,8 @@ pub(crate) fn parse_digest_stack<P: Sha2Cat1Params>(
     let mut layers = [(0u64, 0u32); 22];
     let mut cur_tree = idx_tree;
     let mut cur_leaf = idx_leaf;
-    for j in 0..P::D {
-        layers[j] = (cur_tree, cur_leaf);
+    for (j, slot) in layers.iter_mut().enumerate().take(P::D) {
+        *slot = (cur_tree, cur_leaf);
         if j + 1 < P::D {
             cur_leaf = (cur_tree & leaf_mask) as u32;
             cur_tree >>= P::HP;
@@ -1283,9 +1271,7 @@ pub fn verify<P: Sha2Cat1Params>(pk: &[u8; 32], ctx: &[u8], msg: &[u8], sig: &[u
             idxs[l] = ((ti as u32) << P::A) + fors_indices[ti];
         }
         let nodes = mid.fors_verify_16trees_fast(m0_fors, P::A, idxs, sks, sig, base_pos, batch);
-        for l in 0..batch {
-            fors_roots[t + l] = nodes[l];
-        }
+        fors_roots[t..t + batch].copy_from_slice(&nodes[..batch]);
         pos += batch * tree_stride;
         t += batch;
     }
@@ -1303,9 +1289,7 @@ pub fn verify<P: Sha2Cat1Params>(pk: &[u8; 32], ctx: &[u8], msg: &[u8], sig: &[u
                 idxs[l] = ((ti as u32) << P::A) + fors_indices[ti];
             }
             let nodes = mid.fors_verify_4trees_fast(m0_fors, P::A, idxs, sks, sig, base_pos);
-            for l in 0..batch {
-                fors_roots[t + l] = nodes[l];
-            }
+            fors_roots[t..t + batch].copy_from_slice(&nodes[..batch]);
             pos += batch * tree_stride;
             t += batch;
         } else {
@@ -1337,8 +1321,8 @@ pub fn verify<P: Sha2Cat1Params>(pk: &[u8; 32], ctx: &[u8], msg: &[u8], sig: &[u
     for (j, &(tree_j, leaf_j)) in layers[..P::D].iter().enumerate() {
         let layer = j as u8;
         let mut wots_sig = [[0u32; 4]; LEN];
-        for c in 0..LEN {
-            wots_sig[c] = bytes_to_node(sig[pos..pos + N].try_into().unwrap());
+        for slot in &mut wots_sig {
+            *slot = bytes_to_node(sig[pos..pos + N].try_into().unwrap());
             pos += N;
         }
         let mut node = wots_pk_from_sig(&mid, &wots_sig, current_node, layer, tree_j, leaf_j);
@@ -1365,7 +1349,7 @@ pub fn verify<P: Sha2Cat1Params>(pk: &[u8; 32], ctx: &[u8], msg: &[u8], sig: &[u
 /// Each item is `(pk, ctx, msg, sig)`; returns one verdict per item in input order.
 pub fn verify_batch<P: Sha2Cat1Params>(
     pool: &FastPool,
-    items: &[(&[u8; 32], &[u8], &[u8], &[u8])],
+    items: &[VerifyItem<'_>],
 ) -> Vec<bool> {
     let n = items.len();
     if n == 0 {
@@ -1386,17 +1370,14 @@ pub fn verify_batch<P: Sha2Cat1Params>(
                     .iter()
                     .all(|&(_, ctx, _, sig)| sig.len() == P::SIG_LEN && ctx.len() <= 255);
                 if all_valid_shape {
-                    let tile: &[(&[u8; 32], &[u8], &[u8], &[u8]); 16] = slice.try_into().unwrap();
+                    let tile: &[VerifyItem<'_>; 16] = slice.try_into().unwrap();
                     let verdicts = unsafe { crate::sha2::verify_16sigs_avx512::<P>(tile) };
                     unsafe {
                         let dst = (res_ptr as *mut bool).add(base);
-                        for l in 0..16 {
-                            *dst.add(l) = verdicts[l];
-                        }
+                        core::ptr::copy_nonoverlapping(verdicts.as_ptr(), dst, 16);
                     }
                 } else {
-                    for l in 0..16 {
-                        let (pk, ctx, msg, sig) = slice[l];
+                    for (l, &(pk, ctx, msg, sig)) in slice.iter().enumerate() {
                         let ok = verify::<P>(pk, ctx, msg, sig);
                         unsafe {
                             *(res_ptr as *mut bool).add(base + l) = ok;

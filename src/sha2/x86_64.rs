@@ -432,7 +432,7 @@ unsafe fn hash_f_16way_avx512(
         }
 
         let v816 = _mm512_set1_epi32(816);
-        let s1_816 = _mm512_set1_epi32((816u32.rotate_right(17) ^ 816u32.rotate_right(19) ^ (816u32 >> 10)) as i32);
+        let s1_816 = _mm512_set1_epi32((816u32.rotate_right(17) ^ 816u32.rotate_right(19)) as i32);
         let s0_816 = _mm512_set1_epi32((816u32.rotate_right(7) ^ 816u32.rotate_right(18) ^ (816u32 >> 3)) as i32);
 
         rnd16!(a, b, c, d, e, f, g, h, w0, 0);
@@ -602,7 +602,7 @@ unsafe fn precompute_r5_16way_avx512(
         rnd16!(f, g, h, a, b, c, d, e, w3, 3);
         rnd16!(e, f, g, h, a, b, c, d, w4, 4);
 
-        let s1_816 = _mm512_set1_epi32((816u32.rotate_right(17) ^ 816u32.rotate_right(19) ^ (816u32 >> 10)) as i32);
+        let s1_816 = _mm512_set1_epi32((816u32.rotate_right(17) ^ 816u32.rotate_right(19)) as i32);
         Avx512HoistR5 {
             a: d, b: e, c: f, d: g, e: h, f: a, g: b, h: c,
             w0_16: _mm512_add_epi32(w0, sig0!(w1)),
@@ -1056,7 +1056,7 @@ unsafe fn hash_f_16way_perlane_avx512(
     }
 
     let v816 = _mm512_set1_epi32(816);
-    let s1_816 = _mm512_set1_epi32((816u32.rotate_right(17) ^ 816u32.rotate_right(19) ^ (816u32 >> 10)) as i32);
+    let s1_816 = _mm512_set1_epi32((816u32.rotate_right(17) ^ 816u32.rotate_right(19)) as i32);
     let s0_816 = _mm512_set1_epi32((816u32.rotate_right(7) ^ 816u32.rotate_right(18) ^ (816u32 >> 3)) as i32);
 
     rnd16!(a, b, c, d, e, f, g, h, w0, 0);
@@ -1221,7 +1221,7 @@ unsafe fn precompute_r5_16way_perlane_avx512(
     rnd16!(f, g, h, a, b, c, d, e, w3, 3);
     rnd16!(e, f, g, h, a, b, c, d, w4, 4);
 
-    let s1_816 = _mm512_set1_epi32((816u32.rotate_right(17) ^ 816u32.rotate_right(19) ^ (816u32 >> 10)) as i32);
+    let s1_816 = _mm512_set1_epi32((816u32.rotate_right(17) ^ 816u32.rotate_right(19)) as i32);
     Avx512HoistR5 {
         a: d, b: e, c: f, d: g, e: h, f: a, g: b, h: c,
         w0_16: _mm512_add_epi32(w0, sig0!(w1)),
@@ -1755,9 +1755,9 @@ impl Sha256Midstate {
             }
             while off + 64 <= s.len() {
                 let mut w = [0u32; 16];
-                for i in 0..16 {
+                for (i, slot) in w.iter_mut().enumerate() {
                     let p = off + i * 4;
-                    w[i] = u32::from_be_bytes([s[p], s[p + 1], s[p + 2], s[p + 3]]);
+                    *slot = u32::from_be_bytes([s[p], s[p + 1], s[p + 2], s[p + 3]]);
                 }
                 compress_block_scalar(&mut st, &w);
                 off += 64;
@@ -1871,8 +1871,8 @@ impl Sha256Midstate {
             if let Some((cap_lf, tbl)) = capture {
                 *tbl = self.wots_chain_table(sk_seed, layer, tree, base_leaf + cap_lf as u32);
             }
-            for i in 0..16 {
-                out[i] = self.wots_pkgen(sk_seed, layer, tree, base_leaf + i as u32);
+            for (i, slot) in out.iter_mut().enumerate() {
+                *slot = self.wots_pkgen(sk_seed, layer, tree, base_leaf + i as u32);
             }
             out
         }
@@ -2222,13 +2222,13 @@ impl Sha256Midstate {
                 let batch = 8usize;
                 let (m0_p, m0_h, w6, lane_leaf, lane_chain, has_cap) = build_batch(batch);
                 let mut st = hash_f_16way_avx512(&init, &m0_p, w6, zero, &sk_v);
-                if has_cap {
-                    if let Some((cap_lf, ref mut tbl)) = capture {
-                        store_16_nodes(&st, &mut tmp);
-                        for lane in 0..16usize {
-                            if batch * 16 + lane < 140 && lane_leaf[lane] == cap_lf {
-                                tbl[lane_chain[lane]][0] = tmp[lane];
-                            }
+                if has_cap
+                    && let Some((cap_lf, ref mut tbl)) = capture
+                {
+                    store_16_nodes(&st, &mut tmp);
+                    for lane in 0..16usize {
+                        if batch * 16 + lane < 140 && lane_leaf[lane] == cap_lf {
+                            tbl[lane_chain[lane]][0] = tmp[lane];
                         }
                     }
                 }
@@ -2236,13 +2236,13 @@ impl Sha256Midstate {
                 for step in 0..15u32 {
                     let w7 = _mm512_set1_epi32(step as i32);
                     st = hash_f_16way_avx512_from_r5(&init, &r5, w7, &st);
-                    if has_cap {
-                        if let Some((cap_lf, ref mut tbl)) = capture {
-                            store_16_nodes(&st, &mut tmp);
-                            for lane in 0..16usize {
-                                if batch * 16 + lane < 140 && lane_leaf[lane] == cap_lf {
-                                    tbl[lane_chain[lane]][step as usize + 1] = tmp[lane];
-                                }
+                    if has_cap
+                        && let Some((cap_lf, ref mut tbl)) = capture
+                    {
+                        store_16_nodes(&st, &mut tmp);
+                        for lane in 0..16usize {
+                            if batch * 16 + lane < 140 && lane_leaf[lane] == cap_lf {
+                                tbl[lane_chain[lane]][step as usize + 1] = tmp[lane];
                             }
                         }
                     }
@@ -2296,12 +2296,12 @@ impl Sha256Midstate {
             let m0_prf = adrs_m0(layer, tree, ADRS_WOTS_PRF, leaf);
             let m0_hash = adrs_m0(layer, tree, ADRS_WOTS_HASH, leaf);
             let mut tbl = [[[0u32; 4]; 16]; 35];
-            for c in 0..35usize {
+            for (c, row) in tbl.iter_mut().enumerate() {
                 let mut v = self.hash_f(m0_prf, c as u32, 0, sk_seed);
-                tbl[c][0] = v;
+                row[0] = v;
                 for s in 0..15usize {
                     v = self.hash_f(m0_hash, c as u32, s as u32, v);
-                    tbl[c][s + 1] = v;
+                    row[s + 1] = v;
                 }
             }
             tbl
@@ -2337,8 +2337,8 @@ impl Sha256Midstate {
 
             for b in 0..3usize {
                 let mut cs = [0u32; 16];
-                for l in 0..16usize {
-                    cs[l] = (b * 16 + l).min(34) as u32;
+                for (l, slot) in cs.iter_mut().enumerate() {
+                    *slot = (b * 16 + l).min(34) as u32;
                 }
                 let w6 = _mm512_loadu_si512(cs.as_ptr() as *const __m512i);
                 let mut st = hash_f_16way_avx512(&init, &m0_p, w6, zero, &sk_v);
@@ -2411,8 +2411,8 @@ impl Sha256Midstate {
             let mut total = 0usize;
             for rem in (1u8..=15).rev() {
                 let target_len = 15 - rem;
-                for c in 0..35usize {
-                    if lens[c] == target_len {
+                for (c, &len) in lens.iter().enumerate() {
+                    if len == target_len {
                         order[total] = c as u8;
                         total += 1;
                     }
@@ -2439,11 +2439,11 @@ impl Sha256Midstate {
             loop {
                 let mut active = 0usize;
                 let mut min_rem = 255u8;
-                for l in 0..16usize {
-                    if lane_rem[l] > 0 {
+                for &rem in &lane_rem {
+                    if rem > 0 {
                         active += 1;
-                        if lane_rem[l] < min_rem {
-                            min_rem = lane_rem[l];
+                        if rem < min_rem {
+                            min_rem = rem;
                         }
                     }
                 }
@@ -2642,8 +2642,8 @@ impl Sha256Midstate {
                 for half in 0..2usize {
                     let idx0 = base_idx + (base + half * 16) as u32;
                     let mut idxs = [0u32; 16];
-                    for l in 0..16 {
-                        idxs[l] = idx0 + l as u32;
+                    for (l, slot) in idxs.iter_mut().enumerate() {
+                        *slot = idx0 + l as u32;
                     }
                     let w7 = _mm512_loadu_si512(idxs.as_ptr() as *const __m512i);
                     let sks = hash_f_16way_avx512(&init, &m0_p, zero, w7, &sk_v);
@@ -2747,6 +2747,7 @@ impl Sha256Midstate {
     }
 
     /// 16-way AVX-512 FORS path verifier walking up to 16 independent FORS trees simultaneously.
+    #[allow(clippy::too_many_arguments)]
     pub fn fors_verify_16trees_fast(
         &self,
         m0_fors: [u32; 4],
@@ -2925,7 +2926,7 @@ unsafe fn hash_tl_16way_perlane_avx512(
 /// 15-bucket prefix-sweep 2x16 interleaved WOTS+ compaction and lockstep FORS / T_k / T_35 / XMSS!
 #[target_feature(enable = "avx512f")]
 pub(crate) unsafe fn verify_16sigs_avx512<P: crate::params::Sha2Cat1Params>(
-    items: &[(&[u8; 32], &[u8], &[u8], &[u8]); 16],
+    items: &[crate::params::VerifyItem<'_>; 16],
 ) -> [bool; 16] {
     use crate::params::{ADRS_FORS_ROOTS, ADRS_FORS_TREE, ADRS_TREE, N};
     use crate::sha2::{h_msg, node_to_bytes};
@@ -3062,6 +3063,7 @@ pub(crate) unsafe fn verify_16sigs_avx512<P: crate::params::Sha2Cat1Params>(
         [const { core::mem::MaybeUninit::uninit() }; 36];
     let mut g_init4 = [[z; 4]; 36];
 
+    #[allow(clippy::needless_range_loop)]
     for j in 0..P::D {
         let layer = j as u8;
         let layer_off = fors_bytes + j * layer_stride;
@@ -3071,8 +3073,8 @@ pub(crate) unsafe fn verify_16sigs_avx512<P: crate::params::Sha2Cat1Params>(
         let mut b_cnt = [0usize; 15];
         for l in 0..16usize {
             all_lens[l] = wots_lengths(cur_nodes[l]);
-            for c in 0..35usize {
-                let len = all_lens[l][c] as usize;
+            for &len_u8 in &all_lens[l] {
+                let len = len_u8 as usize;
                 if len < 15 {
                     b_cnt[len] += 1;
                 }

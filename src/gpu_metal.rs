@@ -59,6 +59,7 @@ fn sigma1_u32(x: u32) -> u32 {
     x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn sha256_round_cpu(
     a: u32,
@@ -342,9 +343,7 @@ impl MetalSlhEngine {
                     *(fors_sks_ptr as *mut Node).add(t) = sk_val;
                     *(fors_roots_ptr as *mut Node).add(t) = root;
                     let ap = (fors_auths_ptr as *mut Node).add(t * P::A);
-                    for k in 0..P::A {
-                        *ap.add(k) = auth[k];
-                    }
+                    core::ptr::copy_nonoverlapping(auth.as_ptr(), ap, P::A);
                 }
             } else if task_id < P::K + cpu_batches {
                 let b = (task_id - P::K) as u32;
@@ -471,12 +470,12 @@ impl MetalSlhEngine {
 
         // Append auth[0]
         if 0 < gpu_layers {
-            for k in 0..P::HP {
-                sig.extend_from_slice(&node_to_bytes(gpu_auths[k]));
+            for &a in &gpu_auths[..P::HP] {
+                sig.extend_from_slice(&node_to_bytes(a));
             }
         } else if cpu_offload && 0 == cpu_layer {
-            for k in 0..P::HP {
-                sig.extend_from_slice(&node_to_bytes(cpu_layer_auth[k]));
+            for &a in &cpu_layer_auth[..P::HP] {
+                sig.extend_from_slice(&node_to_bytes(a));
             }
         } else {
             let cached = cached_top.expect("cached top tree");
@@ -501,8 +500,8 @@ impl MetalSlhEngine {
                     sig.extend_from_slice(&node_to_bytes(gpu_auths[j * P::HP + k]));
                 }
             } else if cpu_offload && j == cpu_layer {
-                for k in 0..P::HP {
-                    sig.extend_from_slice(&node_to_bytes(cpu_layer_auth[k]));
+                for &a in &cpu_layer_auth[..P::HP] {
+                    sig.extend_from_slice(&node_to_bytes(a));
                 }
             } else {
                 let cached = cached_top.expect("cached top tree");
@@ -619,9 +618,7 @@ impl MetalSlhEngine {
                     *(fors_sks_ptr as *mut Node).add(t) = sk_val;
                     *(fors_roots_ptr as *mut Node).add(t) = root;
                     let ap = (fors_auths_ptr as *mut Node).add(t * P::A);
-                    for k in 0..P::A {
-                        *ap.add(k) = auth[k];
-                    }
+                    core::ptr::copy_nonoverlapping(auth.as_ptr(), ap, P::A);
                 }
             } else if task_id < P::K + cpu_batches {
                 let b = (task_id - P::K) as u32;
@@ -759,8 +756,8 @@ impl MetalSlhEngine {
             )
         };
 
-        for k in 0..P::HP {
-            sig.extend_from_slice(&node_to_bytes(gpu_auths[k]));
+        for &a in &gpu_auths[..P::HP] {
+            sig.extend_from_slice(&node_to_bytes(a));
         }
 
         for j in 1..P::D {
@@ -785,8 +782,8 @@ impl MetalSlhEngine {
                     sig.extend_from_slice(&node_to_bytes(gpu_auths[j * P::HP + k]));
                 }
             } else if cpu_offload && j == cpu_layer {
-                for k in 0..P::HP {
-                    sig.extend_from_slice(&node_to_bytes(cpu_layer_auth[k]));
+                for &a in &cpu_layer_auth[..P::HP] {
+                    sig.extend_from_slice(&node_to_bytes(a));
                 }
             } else {
                 cache.write_auth_path(j, layer_trees[j], layer_leaves[j], &mut sig);
@@ -923,9 +920,7 @@ impl MetalSlhEngine {
                 *(sks_ptr as *mut Node).add(bi * P::K + t) = sk_val;
                 *(roots_ptr as *mut Node).add(bi * P::K + t) = root;
                 let ap = (auths_ptr as *mut Node).add((bi * P::K + t) * P::A);
-                for k in 0..P::A {
-                    *ap.add(k) = auth[k];
-                }
+                core::ptr::copy_nonoverlapping(auth.as_ptr(), ap, P::A);
             }
         });
 

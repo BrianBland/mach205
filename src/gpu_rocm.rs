@@ -90,6 +90,9 @@ unsafe impl Send for HipApi {}
 unsafe impl Sync for HipApi {}
 
 fn load_sym<T>(handle: *mut c_void, name: &str) -> Result<T, String> {
+    const {
+        assert!(core::mem::size_of::<T>() == core::mem::size_of::<*mut c_void>());
+    }
     let cname = CString::new(name).unwrap();
     let ptr = unsafe { dlsym(handle, cname.as_ptr()) };
     if ptr.is_null() {
@@ -110,10 +113,10 @@ fn open_any(candidates: &[&str]) -> Result<*mut c_void, String> {
 }
 
 fn detect_kfd_gfx_arch() -> Result<String, String> {
-    if let Ok(env_arch) = std::env::var("MACH205_ROCM_ARCH") {
-        if !env_arch.is_empty() {
-            return Ok(env_arch);
-        }
+    if let Ok(env_arch) = std::env::var("MACH205_ROCM_ARCH")
+        && !env_arch.is_empty()
+    {
+        return Ok(env_arch);
     }
     let dir = fs::read_dir("/sys/class/kfd/kfd/topology/nodes")
         .map_err(|e| format!("Cannot read KFD topology: {e}"))?;
@@ -121,15 +124,14 @@ fn detect_kfd_gfx_arch() -> Result<String, String> {
         let props = entry.path().join("properties");
         if let Ok(text) = fs::read_to_string(props) {
             for line in text.lines() {
-                if let Some(rest) = line.strip_prefix("gfx_target_version ") {
-                    if let Ok(v) = rest.trim().parse::<u32>() {
-                        if v > 0 {
-                            let major = v / 10_000;
-                            let minor = (v / 100) % 100;
-                            let step = v % 100;
-                            return Ok(format!("gfx{major}{minor:x}{step:x}"));
-                        }
-                    }
+                if let Some(rest) = line.strip_prefix("gfx_target_version ")
+                    && let Ok(v) = rest.trim().parse::<u32>()
+                    && v > 0
+                {
+                    let major = v / 10_000;
+                    let minor = (v / 100) % 100;
+                    let step = v % 100;
+                    return Ok(format!("gfx{major}{minor:x}{step:x}"));
                 }
             }
         }
@@ -223,10 +225,17 @@ impl HipApi {
             return Err(format!("hiprtcCompileProgram({name}, {}) failed ({rc}):\n{msg}", self.arch));
         }
         let mut csz = 0usize;
-        unsafe { (self.hiprtc_code_size)(prog, &mut csz) };
+        let rc_sz = unsafe { (self.hiprtc_code_size)(prog, &mut csz) };
+        if rc_sz != 0 || csz == 0 {
+            unsafe { (self.hiprtc_destroy)(&mut prog) };
+            return Err(format!("hiprtcGetCodeSize({name}) failed: rc={rc_sz}, size={csz}"));
+        }
         let mut code = vec![0u8; csz];
-        unsafe { (self.hiprtc_code)(prog, code.as_mut_ptr() as *mut c_char) };
+        let rc_code = unsafe { (self.hiprtc_code)(prog, code.as_mut_ptr() as *mut c_char) };
         unsafe { (self.hiprtc_destroy)(&mut prog) };
+        if rc_code != 0 {
+            return Err(format!("hiprtcGetCode({name}) failed: {rc_code}"));
+        }
 
         let mut module: HipModule = ptr::null_mut();
         let rc = unsafe { (self.hip_module_load_data)(&mut module, code.as_ptr() as *const c_void) };
@@ -410,6 +419,7 @@ fn sigma1_u32(x: u32) -> u32 {
     x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn sha256_round_cpu(
     a: u32, b: u32, c: u32, d: &mut u32,
@@ -596,6 +606,7 @@ unsafe impl Sync for RocmSlhEngine {}
 impl Drop for RocmSlhEngine {
     fn drop(&mut self) {
         unsafe {
+            let _ = (self.api.hip_stream_sync)(self.stream);
             let _ = (self.api.hip_free)(self.buf_k);
             let _ = (self.api.hip_host_free)(self.buf_params);
             let _ = (self.api.hip_free)(self.buf_wots_ends);
@@ -756,9 +767,7 @@ impl RocmSlhEngine {
                     *fors_sks_p.ptr().add(t) = sk_val;
                     *fors_roots_p.ptr().add(t) = root;
                     let dst = fors_auths_p.ptr().add(t * P::A);
-                    for k in 0..P::A {
-                        *dst.add(k) = auth[k];
-                    }
+                    ptr::copy_nonoverlapping(auth.as_ptr(), dst, P::A);
                 }
             } else if tid < P::K + offload_leaf_groups {
                 let g = tid - P::K;
@@ -788,9 +797,7 @@ impl RocmSlhEngine {
                 };
                 unsafe {
                     let dst = cpu_leaves_p.ptr().add(off_i * P::XMSS_LEAVES + base_leaf);
-                    for l in 0..16 {
-                        *dst.add(l) = res[l];
-                    }
+                    ptr::copy_nonoverlapping(res.as_ptr(), dst, 16);
                 }
             } else {
                 let wi = tid - P::K - offload_leaf_groups;
@@ -887,8 +894,8 @@ impl RocmSlhEngine {
             } else {
                 let top = cached_top.unwrap();
                 let auth = top.auth_path(layer_leaves[j]);
-                for k in 0..P::HP {
-                    sig.extend_from_slice(&node_to_bytes(auth[k]));
+                for &a in &auth[..P::HP] {
+                    sig.extend_from_slice(&node_to_bytes(a));
                 }
                 cur_msg = bytes_to_node(&sk.pk_root);
             }
@@ -984,9 +991,7 @@ impl RocmSlhEngine {
                     *fors_sks_p.ptr().add(t) = sk_val;
                     *fors_roots_p.ptr().add(t) = root;
                     let dst = fors_auths_p.ptr().add(t * P::A);
-                    for k in 0..P::A {
-                        *dst.add(k) = auth[k];
-                    }
+                    ptr::copy_nonoverlapping(auth.as_ptr(), dst, P::A);
                 }
             } else if tid < P::K + offload_leaf_groups {
                 let g = tid - P::K;
@@ -1004,9 +1009,7 @@ impl RocmSlhEngine {
                 };
                 unsafe {
                     let dst = cpu_leaves_p.ptr().add(off_i * P::XMSS_LEAVES + base_leaf);
-                    for l in 0..16 {
-                        *dst.add(l) = res[l];
-                    }
+                    ptr::copy_nonoverlapping(res.as_ptr(), dst, 16);
                 }
             } else if tid < P::K + offload_leaf_groups + gpu_wots_tasks {
                 let j = (tid - P::K - offload_leaf_groups) + 1;
@@ -1214,9 +1217,7 @@ impl RocmSlhEngine {
                         *fors_sks_p.ptr().add(bi * P::K + t) = sk_val;
                         *fors_roots_p.ptr().add(bi * P::K + t) = root;
                         let dst = fors_auths_p.ptr().add((bi * P::K + t) * P::A);
-                        for k in 0..P::A {
-                            *dst.add(k) = auth[k];
-                        }
+                        ptr::copy_nonoverlapping(auth.as_ptr(), dst, P::A);
                     }
                 } else if tid < total_fors + total_offload_groups {
                     let og = tid - total_fors;
@@ -1235,9 +1236,7 @@ impl RocmSlhEngine {
                     };
                     unsafe {
                         let dst = cpu_leaves_p.ptr().add((bi * cpu_offload_layers + off_i) * P::XMSS_LEAVES + base_leaf);
-                        for l in 0..16 {
-                            *dst.add(l) = res[l];
-                        }
+                        ptr::copy_nonoverlapping(res.as_ptr(), dst, 16);
                     }
                 } else if tid < total_fors + total_offload_groups + top_groups {
                     let g = tid - total_fors - total_offload_groups;
@@ -1245,9 +1244,7 @@ impl RocmSlhEngine {
                     let res = sk.midstate.wots_pkgen_16leaves(sk.sk_seed, (P::D - 1) as u8, 0, base_leaf as u32, None);
                     unsafe {
                         let dst = top_leaves_p.ptr().add(base_leaf);
-                        for l in 0..16 {
-                            *dst.add(l) = res[l];
-                        }
+                        ptr::copy_nonoverlapping(res.as_ptr(), dst, 16);
                     }
                 } else {
                     let wi = tid - total_fors - total_offload_groups - top_groups;
@@ -1366,14 +1363,14 @@ impl RocmSlhEngine {
                         cur_msg = cpu_roots[t];
                     } else if let Some(top) = cached_top {
                         let auth = top.auth_path(ll[j]);
-                        for k in 0..P::HP {
-                            sig.extend_from_slice(&node_to_bytes(auth[k]));
+                        for &a in &auth[..P::HP] {
+                            sig.extend_from_slice(&node_to_bytes(a));
                         }
                         cur_msg = bytes_to_node(&sk.pk_root);
                     } else {
                         let mut idx = ll[j] as usize;
-                        for h in 0..P::HP {
-                            sig.extend_from_slice(&node_to_bytes(shared_top_levels[h][idx ^ 1]));
+                        for lvl in &shared_top_levels[..P::HP] {
+                            sig.extend_from_slice(&node_to_bytes(lvl[idx ^ 1]));
                             idx >>= 1;
                         }
                         cur_msg = bytes_to_node(&sk.pk_root);
@@ -1418,6 +1415,7 @@ unsafe impl Sync for RocmShakeEngine {}
 impl Drop for RocmShakeEngine {
     fn drop(&mut self) {
         unsafe {
+            let _ = (self.api.hip_stream_sync)(self.stream);
             let _ = (self.api.hip_free)(self.buf_rc);
             let _ = (self.api.hip_host_free)(self.buf_params);
             let _ = (self.api.hip_free)(self.buf_wots_ends);
@@ -1585,9 +1583,7 @@ impl RocmShakeEngine {
                     *fors_sks_p.ptr().add(t) = sk_val;
                     *fors_roots_p.ptr().add(t) = root;
                     let dst = fors_auths_p.ptr().add(t * P::A);
-                    for k in 0..P::A {
-                        *dst.add(k) = auth[k];
-                    }
+                    ptr::copy_nonoverlapping(auth.as_ptr(), dst, P::A);
                 }
             } else if tid < P::K + offload_leaf_groups {
                 let g = tid - P::K;
@@ -1605,9 +1601,7 @@ impl RocmShakeEngine {
                 };
                 unsafe {
                     let dst = cpu_leaves_p.ptr().add(off_i * P::XMSS_LEAVES + base_leaf);
-                    for l in 0..8 {
-                        *dst.add(l) = res[l];
-                    }
+                    ptr::copy_nonoverlapping(res.as_ptr(), dst, 8);
                 }
             } else if tid < P::K + offload_leaf_groups + gpu_wots_tasks {
                 let j = (tid - P::K - offload_leaf_groups) + 1;
@@ -1831,9 +1825,7 @@ impl RocmShakeEngine {
                         *fors_sks_p.ptr().add(bi * P::K + t) = sk_val;
                         *fors_roots_p.ptr().add(bi * P::K + t) = root;
                         let dst = fors_auths_p.ptr().add((bi * P::K + t) * P::A);
-                        for k in 0..P::A {
-                            *dst.add(k) = auth[k];
-                        }
+                        ptr::copy_nonoverlapping(auth.as_ptr(), dst, P::A);
                     }
                 } else if tid < total_fors + total_offload_groups {
                     let og = tid - total_fors;
@@ -1852,9 +1844,7 @@ impl RocmShakeEngine {
                     };
                     unsafe {
                         let dst = cpu_leaves_p.ptr().add((bi * cpu_offload_layers + off_i) * P::XMSS_LEAVES + base_leaf);
-                        for l in 0..8 {
-                            *dst.add(l) = res[l];
-                        }
+                        ptr::copy_nonoverlapping(res.as_ptr(), dst, 8);
                     }
                 } else if tid < total_fors + total_offload_groups + top_groups {
                     let g = tid - total_fors - total_offload_groups;
@@ -1862,9 +1852,7 @@ impl RocmShakeEngine {
                     let res = sk.ctx.wots_pkgen_8leaves(sk.sk_seed, (P::D - 1) as u8, 0, base_leaf as u32, None);
                     unsafe {
                         let dst = top_leaves_p.ptr().add(base_leaf);
-                        for l in 0..8 {
-                            *dst.add(l) = res[l];
-                        }
+                        ptr::copy_nonoverlapping(res.as_ptr(), dst, 8);
                     }
                 } else {
                     let wi = tid - total_fors - total_offload_groups - top_groups;
@@ -1992,8 +1980,8 @@ impl RocmShakeEngine {
                         cur_msg = c_ref.root(j, lt[j]);
                     } else {
                         let mut idx = ll[j] as usize;
-                        for h in 0..P::HP {
-                            sig.extend_from_slice(&shake_node_to_bytes(shared_top_levels[h][idx ^ 1]));
+                        for lvl in &shared_top_levels[..P::HP] {
+                            sig.extend_from_slice(&shake_node_to_bytes(lvl[idx ^ 1]));
                             idx >>= 1;
                         }
                         cur_msg = bytes_to_shake_node(&sk.pk_root);
@@ -2043,6 +2031,7 @@ unsafe impl Sync for RocmVerifyEngine {}
 impl Drop for RocmVerifyEngine {
     fn drop(&mut self) {
         unsafe {
+            let _ = (self.api.hip_stream_sync)(self.stream);
             let _ = (self.api.hip_free)(self.buf_k);
             let _ = (self.api.hip_free)(self.buf_rc_bi);
             let _ = (self.api.hip_host_free)(self.buf_dispatch);
@@ -2133,12 +2122,13 @@ impl RocmVerifyEngine {
         let bucket_stride = sub_b * LEN;
 
         unsafe {
-            let _ = (self.api.hip_memset_async)(
+            let rc = (self.api.hip_memset_async)(
                 bcnt_ptr.add(bcnt_base) as *mut c_void,
                 0,
                 (P::D + 1) * 16 * 4,
                 self.stream,
             );
+            assert_eq!(rc, 0, "hipMemsetAsync(bucket_counts) failed: {rc}");
             for j in 0..P::D {
                 ptr::write(
                     disp_ptr.add(disp_base + j),
@@ -2209,12 +2199,13 @@ impl RocmVerifyEngine {
         let bucket_stride = sub_b * LEN;
 
         unsafe {
-            let _ = (self.api.hip_memset_async)(
+            let rc = (self.api.hip_memset_async)(
                 bcnt_ptr.add(bcnt_base) as *mut c_void,
                 0,
                 (P::D + 1) * 16 * 4,
                 self.stream,
             );
+            assert_eq!(rc, 0, "hipMemsetAsync(bucket_counts) failed: {rc}");
             for j in 0..P::D {
                 ptr::write(
                     disp_ptr.add(disp_base + j),
@@ -2273,7 +2264,7 @@ impl RocmVerifyEngine {
     pub fn verify_batch_sha2<P: Sha2Cat1Params>(
         &self,
         pool: &FastPool,
-        items: &[(&[u8; 32], &[u8], &[u8], &[u8])],
+        items: &[VerifyItem<'_>],
     ) -> Vec<bool> {
         let _guard = self.lock.lock().unwrap();
         let n = items.len();
@@ -2317,6 +2308,7 @@ impl RocmVerifyEngine {
 
         for chunk in gpu_indices.chunks(chunk_cap) {
             let b = chunk.len();
+            unsafe { ptr::write_bytes(self.buf_verdicts as *mut u8, 0, b); }
             let meta_base = self.buf_sha2_meta as usize;
             let sig_base = self.buf_sig_nodes as usize;
             let raw_sig_bytes = sig_nodes_per_item * N;
@@ -2408,7 +2400,7 @@ impl RocmVerifyEngine {
     pub fn verify_batch_shake<P: Sha2Cat1Params>(
         &self,
         pool: &FastPool,
-        items: &[(&[u8; 32], &[u8], &[u8], &[u8])],
+        items: &[VerifyItem<'_>],
     ) -> Vec<bool> {
         let _guard = self.lock.lock().unwrap();
         let n = items.len();
@@ -2449,6 +2441,7 @@ impl RocmVerifyEngine {
 
         for chunk in gpu_indices.chunks(chunk_cap) {
             let b = chunk.len();
+            unsafe { ptr::write_bytes(self.buf_verdicts as *mut u8, 0, b); }
             let meta_base = self.buf_shake_meta as usize;
             let sig_base = self.buf_sig_nodes as usize;
             let raw_sig_bytes = sig_nodes_per_item * N;

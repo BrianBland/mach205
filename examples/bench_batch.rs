@@ -2,7 +2,7 @@
 //! Uses DISTINCT keys, DISTINCT messages, and DISTINCT valid signatures (generated outside timing)
 //! across B = 256, 1024, and 4096 (verifying every single result outside the timer!).
 
-use mach205::params::{Sha2_128f, Sha2_128s};
+use mach205::params::{Sha2_128f, Sha2_128s, VerifyItem};
 use mach205::pool::FastPool;
 use mach205::slh::{SlhSigningKey, verify_batch};
 use mach205::slh_shake::{Shake128f, Shake128s, ShakeSigningKey, verify_batch_shake};
@@ -76,7 +76,7 @@ fn main() {
         println!("\n=== SLH-DSA-SHA2-128s Distinct-Key Batch Verify ===");
         for &b in &[256usize, 1024, 4096] {
             let order: Vec<usize> = (0..b).map(|k| (k * 37 + 13) % n_distinct).collect();
-            let items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = order
+            let items: Vec<VerifyItem<'_>> = order
                 .iter()
                 .map(|&i| (&pks[i], &b""[..], msgs[i].as_slice(), sigs[i].as_slice()))
                 .collect();
@@ -133,7 +133,7 @@ fn main() {
         println!("\n=== SLH-DSA-SHA2-128f Distinct-Key Batch Verify ===");
         for &b in &[256usize, 1024] {
             let order: Vec<usize> = (0..b).map(|k| (k * 37 + 13) % n_distinct).collect();
-            let items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = order
+            let items: Vec<VerifyItem<'_>> = order
                 .iter()
                 .map(|&i| (&pks[i], &b""[..], msgs[i].as_slice(), sigs[i].as_slice()))
                 .collect();
@@ -188,7 +188,7 @@ fn main() {
         println!("\n=== SLH-DSA-SHAKE-128s Distinct-Key Batch Verify ===");
         for &b in &[256usize, 1024, 4096] {
             let order: Vec<usize> = (0..b).map(|k| (k * 37 + 13) % n_distinct).collect();
-            let items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = order
+            let items: Vec<VerifyItem<'_>> = order
                 .iter()
                 .map(|&i| (&pks[i], &b""[..], msgs[i].as_slice(), sigs[i].as_slice()))
                 .collect();
@@ -245,7 +245,7 @@ fn main() {
         println!("\n=== SLH-DSA-SHAKE-128f Distinct-Key Batch Verify ===");
         for &b in &[256usize, 1024] {
             let order: Vec<usize> = (0..b).map(|k| (k * 37 + 13) % n_distinct).collect();
-            let items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = order
+            let items: Vec<VerifyItem<'_>> = order
                 .iter()
                 .map(|&i| (&pks[i], &b""[..], msgs[i].as_slice(), sigs[i].as_slice()))
                 .collect();

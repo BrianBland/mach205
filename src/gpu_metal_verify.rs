@@ -262,7 +262,7 @@ impl MetalVerifyEngine {
     fn submit_sha2_subchunk<P: Sha2Cat1Params>(
         &self,
         pool: &FastPool,
-        items: &[(&[u8; 32], &[u8], &[u8], &[u8])],
+        items: &[VerifyItem<'_>],
         sub: &[usize],
         item_off: usize,
         slot_idx: usize,
@@ -403,7 +403,7 @@ impl MetalVerifyEngine {
     fn submit_shake_subchunk<P: Sha2Cat1Params>(
         &self,
         pool: &FastPool,
-        items: &[(&[u8; 32], &[u8], &[u8], &[u8])],
+        items: &[VerifyItem<'_>],
         sub: &[usize],
         item_off: usize,
         slot_idx: usize,
@@ -544,7 +544,7 @@ impl MetalVerifyEngine {
     pub fn verify_batch_sha2<P: Sha2Cat1Params>(
         &self,
         pool: &FastPool,
-        items: &[(&[u8; 32], &[u8], &[u8], &[u8])],
+        items: &[VerifyItem<'_>],
     ) -> Vec<bool> {
         let total = items.len();
         if total == 0 {
@@ -581,6 +581,7 @@ impl MetalVerifyEngine {
         let mut cpu_offset = 0usize;
         for chunk in gpu_indices.chunks(chunk_cap) {
             let b = chunk.len();
+            unsafe { core::ptr::write_bytes(self.buf_verdicts.contents() as *mut u8, 0, b); }
             // Two-subchunk lead-in pipeline hides CPU staging behind GPU on large batches!
             let final_ev = if b >= 1536 {
                 let lead = if P::D <= 8 { 768 } else { 384 }.min(b / 2);
@@ -638,7 +639,7 @@ impl MetalVerifyEngine {
     pub fn verify_batch_shake<P: Sha2Cat1Params>(
         &self,
         pool: &FastPool,
-        items: &[(&[u8; 32], &[u8], &[u8], &[u8])],
+        items: &[VerifyItem<'_>],
     ) -> Vec<bool> {
         let total = items.len();
         if total == 0 {
@@ -669,6 +670,7 @@ impl MetalVerifyEngine {
         let mut cpu_offset = 0usize;
         for chunk in gpu_indices.chunks(chunk_cap) {
             let b = chunk.len();
+            unsafe { core::ptr::write_bytes(self.buf_verdicts.contents() as *mut u8, 0, b); }
             let final_ev = if b >= 1536 {
                 let lead = if P::D <= 8 { 768 } else { 384 }.min(b / 2);
                 let _ev0 = self.submit_shake_subchunk::<P>(pool, items, &chunk[..lead], 0, 0);

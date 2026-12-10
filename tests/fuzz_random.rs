@@ -5,7 +5,7 @@
 //! Metal GPU (including batch chunk boundaries 1, 16, 17), and structural tamper mutations!
 
 use fips205::traits::{SerDes, Signer as FipsSigner, Verifier as FipsVerifier};
-use mach205::params::{Sha2_128f, Sha2_128s};
+use mach205::params::{Sha2_128f, Sha2_128s, VerifyItem};
 use mach205::pool::FastPool;
 use mach205::slh::{CachedHypertree, SlhSigningKey, verify, verify_batch};
 use mach205::slh_shake::{
@@ -155,7 +155,7 @@ fn os_random_fuzz_all_four_cat1_variants() {
     }
     // Tamper 1 signature in the batch and check verify_batch catches it exactly!
     batch_sigs[17][500] ^= 0x80;
-    let items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = (0..32)
+    let items: Vec<VerifyItem<'_>> = (0..32)
         .map(|i| (&batch_pks[i], batch_ctxs[i].as_slice(), batch_msgs[i].as_slice(), batch_sigs[i].as_slice()))
         .collect();
     let results = verify_batch::<Sha2_128f>(&pool, &items);
@@ -210,7 +210,7 @@ fn os_random_fuzz_all_four_cat1_variants() {
         k_sigs.push(sig);
     }
     k_sigs[11][1234] ^= 0x01;
-    let k_items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = (0..24)
+    let k_items: Vec<VerifyItem<'_>> = (0..24)
         .map(|i| (&k_pks[i], k_ctxs[i].as_slice(), k_msgs[i].as_slice(), k_sigs[i].as_slice()))
         .collect();
     let k_res = verify_batch_shake::<Shake128f>(&pool, &k_items);
@@ -260,7 +260,7 @@ fn os_random_fuzz_metal_gpu_chunk_boundaries() {
     sig_s_bad[4000] ^= 0x40;
     let short_sig = &sig_s_ok[..100];
     let bad_ctx = vec![0u8; 256];
-    let sha2_items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = vec![
+    let sha2_items: Vec<VerifyItem<'_>> = vec![
         (&pk_s, b"ok", b"hello", &sig_s_ok),
         (&wrong_pk_s, b"ok", b"hello", &sig_s_ok),
         (&pk_s, b"ok", b"wrong", &sig_s_ok),
@@ -275,7 +275,7 @@ fn os_random_fuzz_metal_gpu_chunk_boundaries() {
     let sig_ks_ok = sk_ks.sign_fast_pool(&pool10, b"ok", b"hello", None, None);
     let mut sig_ks_bad = sig_ks_ok.clone();
     sig_ks_bad[500] ^= 0x08;
-    let shake_items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = vec![
+    let shake_items: Vec<VerifyItem<'_>> = vec![
         (&pk_ks, b"ok", b"hello", &sig_ks_ok),
         (&pk_ks, b"ok", b"hello", &sig_ks_bad),
         (&pk_ks, &bad_ctx, b"hello", &sig_ks_ok),
@@ -291,12 +291,14 @@ fn os_random_fuzz_metal_gpu_chunk_boundaries() {
 #[test]
 fn os_random_fuzz_rocm_gpu_chunk_boundaries() {
     use mach205::gpu_rocm::{RocmShakeEngine, RocmSlhEngine, RocmVerifyEngine};
+    use mach205::params::VerifyItem;
 
-    let Ok(gpu_sha2) = RocmSlhEngine::new() else { return };
-    let Ok(gpu_shake) = RocmShakeEngine::new() else { return };
-    let Ok(gv) = RocmVerifyEngine::new() else { return };
+    let gpu_sha2 = RocmSlhEngine::new().expect("RocmSlhEngine must initialize with --features rocm-gpu");
+    let gpu_shake = RocmShakeEngine::new().expect("RocmShakeEngine must initialize with --features rocm-gpu");
+    let gv = RocmVerifyEngine::new().expect("RocmVerifyEngine must initialize with --features rocm-gpu");
     let mut rng = OsRng::from_os();
-    let pool = FastPool::new_pinned(16);
+    let pool16 = FastPool::new_pinned(16);
+    let pool4 = FastPool::new(4);
 
     let sk_s = SlhSigningKey::<Sha2_128s>::keygen_parallel(rng.arr16(), rng.arr16(), rng.arr16());
     let sk_ks = ShakeSigningKey::<Shake128s>::keygen_parallel(rng.arr16(), rng.arr16(), rng.arr16());
@@ -304,15 +306,15 @@ fn os_random_fuzz_rocm_gpu_chunk_boundaries() {
     let msgs: Vec<&[u8]> = msgs_owned.iter().map(|v| v.as_slice()).collect();
 
     for &b in &[1usize, 16, 17] {
-        let s2 = gpu_sha2.sign_batch(&sk_s, &pool, b"fuzz", &msgs[..b], None);
+        let s2 = gpu_sha2.sign_batch(&sk_s, &pool16, b"fuzz", &msgs[..b], None);
         assert_eq!(s2.len(), b);
         for i in 0..b {
-            assert_eq!(s2[i], sk_s.sign_fast_pool(&pool, b"fuzz", msgs[i], None, None));
+            assert_eq!(s2[i], sk_s.sign_fast_pool(&pool16, b"fuzz", msgs[i], None, None));
         }
-        let sk_b = gpu_shake.sign_batch(&sk_ks, &pool, b"fuzz", &msgs[..b], None);
+        let sk_b = gpu_shake.sign_batch(&sk_ks, &pool16, b"fuzz", &msgs[..b], None);
         assert_eq!(sk_b.len(), b);
         for i in 0..b {
-            assert_eq!(sk_b[i], sk_ks.sign_fast_pool(&pool, b"fuzz", msgs[i], None, None));
+            assert_eq!(sk_b[i], sk_ks.sign_fast_pool(&pool16, b"fuzz", msgs[i], None, None));
         }
     }
 
@@ -320,11 +322,13 @@ fn os_random_fuzz_rocm_gpu_chunk_boundaries() {
     let pk_ks = sk_ks.pk_bytes();
     let mut wrong_pk_s = pk_s;
     wrong_pk_s[31] ^= 0x01;
-    let sig_s_ok = sk_s.sign_fast_pool(&pool, b"ok", b"hello", None, None);
+    let sig_s_ok = sk_s.sign_fast_pool(&pool16, b"ok", b"hello", None, None);
     let mut sig_s_bad = sig_s_ok.clone();
     sig_s_bad[4000] ^= 0x40;
     let bad_ctx = vec![0u8; 256];
-    let sha2_items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = vec![
+
+    // Small-pool path forces ROCm GPU execution even at B=6
+    let sha2_items: Vec<VerifyItem<'_>> = vec![
         (&pk_s, b"ok", b"hello", &sig_s_ok),
         (&wrong_pk_s, b"ok", b"hello", &sig_s_ok),
         (&pk_s, b"ok", b"wrong", &sig_s_ok),
@@ -333,20 +337,54 @@ fn os_random_fuzz_rocm_gpu_chunk_boundaries() {
         (&pk_s, &bad_ctx, b"hello", &sig_s_ok),
     ];
     assert_eq!(
-        gv.verify_batch_sha2::<Sha2_128s>(&pool, &sha2_items),
+        gv.verify_batch_sha2::<Sha2_128s>(&pool4, &sha2_items),
         vec![true, false, false, false, false, false]
     );
-    let sig_ks_ok = sk_ks.sign_fast_pool(&pool, b"ok", b"hello", None, None);
+
+    let sig_ks_ok = sk_ks.sign_fast_pool(&pool16, b"ok", b"hello", None, None);
     let mut sig_ks_bad = sig_ks_ok.clone();
     sig_ks_bad[500] ^= 0x08;
-    let shake_items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = vec![
+    let shake_items: Vec<VerifyItem<'_>> = vec![
         (&pk_ks, b"ok", b"hello", &sig_ks_ok),
         (&pk_ks, b"ok", b"hello", &sig_ks_bad),
         (&pk_ks, &bad_ctx, b"hello", &sig_ks_ok),
         (&pk_ks, b"ok", b"hello", &sig_ks_ok[..50]),
     ];
     assert_eq!(
-        gv.verify_batch_shake::<Shake128s>(&pool, &shake_items),
+        gv.verify_batch_shake::<Shake128s>(&pool4, &shake_items),
         vec![true, false, false, false]
     );
+
+    // Large B = 3500 (> 1536 two-subchunk threshold for BOTH 45% GPU share & 55% CPU share)
+    // with tampered entries across subchunk 0, subchunk 1, and the CPU share!
+    let bad_positions = [0usize, 500, 767, 768, 1200, 1574, 1575, 2500, 3499];
+    let big_sha2: Vec<VerifyItem<'_>> = (0..3500usize)
+        .map(|i| {
+            let s = if bad_positions.contains(&i) {
+                sig_s_bad.as_slice()
+            } else {
+                sig_s_ok.as_slice()
+            };
+            (&pk_s, &b"ok"[..], &b"hello"[..], s)
+        })
+        .collect();
+    let res_s = gv.verify_batch_sha2::<Sha2_128s>(&pool16, &big_sha2);
+    for (i, &ok) in res_s.iter().enumerate() {
+        assert_eq!(ok, !bad_positions.contains(&i), "ROCm big SHA2 verify mismatch at {i}");
+    }
+
+    let big_shake: Vec<VerifyItem<'_>> = (0..3500usize)
+        .map(|i| {
+            let s = if bad_positions.contains(&i) {
+                sig_ks_bad.as_slice()
+            } else {
+                sig_ks_ok.as_slice()
+            };
+            (&pk_ks, &b"ok"[..], &b"hello"[..], s)
+        })
+        .collect();
+    let res_k = gv.verify_batch_shake::<Shake128s>(&pool16, &big_shake);
+    for (i, &ok) in res_k.iter().enumerate() {
+        assert_eq!(ok, !bad_positions.contains(&i), "ROCm big SHAKE verify mismatch at {i}");
+    }
 }

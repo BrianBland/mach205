@@ -136,6 +136,7 @@ unsafe fn keccak_f1600_8way_avx512(st: &mut [__m512i; 25]) {
 }
 
 /// Per-lane 8-way AVX-512 Keccak `F`/`PRF` (peeled sparse R0, 22 Theta-merged rounds, truncated R23).
+#[allow(clippy::too_many_arguments)]
 #[inline]
 #[target_feature(enable = "avx512f")]
 unsafe fn hash_f_8way_perlane_avx512(
@@ -221,6 +222,7 @@ unsafe fn hash_f_8way_perlane_avx512(
 }
 
 /// Per-lane 8-way AVX-512 Keccak `H` (peeled sparse R0, 22 Theta-merged rounds, truncated R23).
+#[allow(clippy::too_many_arguments)]
 #[inline]
 #[target_feature(enable = "avx512f")]
 unsafe fn hash_h_8way_perlane_avx512(
@@ -438,8 +440,8 @@ impl ShakeContext {
                 *tbl = self.wots_chain_table(sk_seed, layer, tree, base_leaf + cap_lane as u32);
             }
             let mut out = [[0u64; 2]; 8];
-            for i in 0..8 {
-                out[i] = self.wots_pkgen_1leaf(sk_seed, layer, tree, base_leaf + i as u32);
+            for (i, slot) in out.iter_mut().enumerate() {
+                *slot = self.wots_pkgen_1leaf(sk_seed, layer, tree, base_leaf + i as u32);
             }
             out
         }
@@ -576,12 +578,12 @@ impl ShakeContext {
             let prf = shake_adrs_lanes(layer, tree, ADRS_WOTS_PRF, leaf, 0, 0);
             let hash = shake_adrs_lanes(layer, tree, ADRS_WOTS_HASH, leaf, 0, 0);
             let mut tbl = [[[0u64; 2]; 16]; 35];
-            for c in 0..35usize {
+            for (c, row) in tbl.iter_mut().enumerate() {
                 let mut v = self.hash_f([prf[0], prf[1], prf[2]], c as u32, 0, sk_seed);
-                tbl[c][0] = v;
+                row[0] = v;
                 for s in 0..15usize {
                     v = self.hash_f([hash[0], hash[1], hash[2]], c as u32, s as u32, v);
-                    tbl[c][s + 1] = v;
+                    row[s + 1] = v;
                 }
             }
             tbl
@@ -602,9 +604,9 @@ impl ShakeContext {
 
             for b in 0..5usize {
                 let mut a3_0 = [0u64; 8];
-                for l in 0..8usize {
+                for (l, slot) in a3_0.iter_mut().enumerate() {
                     let c = (b * 8 + l).min(34) as u32;
-                    a3_0[l] = c.swap_bytes() as u64;
+                    *slot = c.swap_bytes() as u64;
                 }
                 let v_c = _mm512_loadu_si512(a3_0.as_ptr() as *const __m512i);
                 let (mut v0, mut v1) = hash_f_8way_avx512(self.pk_seed, adrs0, adrs1, prf_a2, v_c, v_sk0, v_sk1);
@@ -713,8 +715,8 @@ impl ShakeContext {
             let mut total = 0usize;
             for rem in (1u8..=15).rev() {
                 let target_len = 15 - rem;
-                for c in 0..35usize {
-                    if lens[c] == target_len {
+                for (c, &len) in lens.iter().enumerate() {
+                    if len == target_len {
                         order[total] = c as u8;
                         total += 1;
                     }
@@ -741,11 +743,11 @@ impl ShakeContext {
             loop {
                 let mut active = 0usize;
                 let mut min_rem = 255u8;
-                for l in 0..8usize {
-                    if lane_rem[l] > 0 {
+                for &rem in &lane_rem {
+                    if rem > 0 {
                         active += 1;
-                        if lane_rem[l] < min_rem {
-                            min_rem = lane_rem[l];
+                        if rem < min_rem {
+                            min_rem = rem;
                         }
                     }
                 }
@@ -847,13 +849,13 @@ impl ShakeContext {
             let num_leaves = 1usize << height;
             let mut level = vec![[0u64; 2]; num_leaves];
             let mut target_sk = [0u64; 2];
-            for i in 0..num_leaves {
+            for (i, slot) in level.iter_mut().enumerate() {
                 let idx = base_idx + i as u32;
                 let sk = self.hash_f(adrs_prf, 0, idx, sk_seed);
                 if i == target_local as usize {
                     target_sk = sk;
                 }
-                level[i] = self.hash_f(adrs_tree, 0, idx, sk);
+                *slot = self.hash_f(adrs_tree, 0, idx, sk);
             }
             let mut auth = [[0u64; 2]; 12];
             let mut idx = target_local as usize;
@@ -909,8 +911,8 @@ impl ShakeContext {
                 for half in 0..2usize {
                     let idx0 = base_idx + (base + half * 8) as u32;
                     let mut a3_arr = [0u64; 8];
-                    for l in 0..8 {
-                        a3_arr[l] = ((idx0 + l as u32).swap_bytes() as u64) << 32;
+                    for (l, slot) in a3_arr.iter_mut().enumerate() {
+                        *slot = ((idx0 + l as u32).swap_bytes() as u64) << 32;
                     }
                     let a3 = _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i);
                     let (sk0, sk1) = hash_f_8way_avx512(
@@ -1036,6 +1038,7 @@ impl ShakeContext {
     }
 
     /// 8-way AVX-512 FORS path verifier walking up to 8 independent FORS trees simultaneously.
+    #[allow(clippy::too_many_arguments)]
     pub fn fors_verify_8trees_fast(
         &self,
         adrs_tree: [u64; 3],
@@ -1159,7 +1162,7 @@ impl ShakeContext {
 /// 15-bucket prefix-sweep WOTS+ compaction (0% step divergence, 100% vectorized FORS / T_k / T_35 / XMSS).
 #[target_feature(enable = "avx512f")]
 pub(crate) unsafe fn verify_8sigs_avx512<P: crate::params::Sha2Cat1Params>(
-    items: &[(&[u8; 32], &[u8], &[u8], &[u8]); 8],
+    items: &[crate::params::VerifyItem<'_>; 8],
 ) -> [bool; 8] {
     use crate::keccak::shake_node_to_bytes;
     use crate::params::{ADRS_FORS_ROOTS, ADRS_FORS_TREE, ADRS_TREE, N};
@@ -1303,6 +1306,7 @@ pub(crate) unsafe fn verify_8sigs_avx512<P: crate::params::Sha2Cat1Params>(
     let mut c_v0 = [0u64; 288];
     let mut c_v1 = [0u64; 288];
 
+    #[allow(clippy::needless_range_loop)]
     for j in 0..P::D {
         let layer = j as u8;
         let a0_val = (layer as u64) << 24;
@@ -1314,8 +1318,8 @@ pub(crate) unsafe fn verify_8sigs_avx512<P: crate::params::Sha2Cat1Params>(
         let mut b_cnt = [0usize; 15];
         for l in 0..8usize {
             all_lens[l] = wots_lengths_shake(cur_nodes[l]);
-            for c in 0..35usize {
-                let len = all_lens[l][c] as usize;
+            for &len_u8 in &all_lens[l] {
+                let len = len_u8 as usize;
                 if len < 15 {
                     b_cnt[len] += 1;
                 }
@@ -1410,6 +1414,7 @@ pub(crate) unsafe fn verify_8sigs_avx512<P: crate::params::Sha2Cat1Params>(
         let mut lane = 6usize;
         let mut col0 = [0u64; 8];
         let mut col1 = [0u64; 8];
+        #[allow(clippy::needless_range_loop)]
         for c in 0..35usize {
             for l in 0..8usize {
                 col0[l] = ends_arr[l][c][0];

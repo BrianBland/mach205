@@ -894,10 +894,10 @@
                 sc[5] = 0;
 
                 let mut lane = 6usize;
-                for c in 0..35usize {
-                    for w in 0..2usize {
-                        st[lane] = veorq_u64(st[lane], pack2(ends[0][c][w], ends[1][c][w]));
-                        sc[lane] ^= ends[2][c][w];
+                for ((e0, e1), e2) in ends[0].iter().zip(&ends[1]).zip(&ends[2]) {
+                    for ((&w0, &w1), &w2) in e0.iter().zip(e1).zip(e2) {
+                        st[lane] = veorq_u64(st[lane], pack2(w0, w1));
+                        sc[lane] ^= w2;
                         lane += 1;
                         if lane == 17 {
                             keccak_f1600_3way_hybrid(&mut st, &mut sc);
@@ -993,9 +993,9 @@
                 st[5] = z;
 
                 let mut lane = 6usize;
-                for c in 0..35usize {
-                    for w in 0..2usize {
-                        st[lane] = veorq_u64(st[lane], pack2(ends[0][c][w], ends[1][c][w]));
+                for (e0, e1) in ends[0].iter().zip(&ends[1]) {
+                    for (&w0, &w1) in e0.iter().zip(e1) {
+                        st[lane] = veorq_u64(st[lane], pack2(w0, w1));
                         lane += 1;
                         if lane == 17 {
                             keccak_f1600_2way(&mut st);
@@ -1163,8 +1163,8 @@
                 let mut total = 0usize;
                 for rem in (1u8..=15).rev() {
                     let target_len = 15 - rem;
-                    for c in 0..35usize {
-                        if lens[c] == target_len {
+                    for (c, &len) in lens.iter().enumerate() {
+                        if len == target_len {
                             order[total] = c as u8;
                             total += 1;
                         }
@@ -1192,12 +1192,12 @@
                     let mut active = 0usize;
                     let mut min_rem = 255u8;
                     let mut active_idx = [0usize; 3];
-                    for l in 0..3 {
-                        if lane_rem[l] > 0 {
+                    for (l, &rem) in lane_rem.iter().enumerate() {
+                        if rem > 0 {
                             active_idx[active] = l;
                             active += 1;
-                            if lane_rem[l] < min_rem {
-                                min_rem = lane_rem[l];
+                            if rem < min_rem {
+                                min_rem = rem;
                             }
                         }
                     }
@@ -1207,10 +1207,8 @@
                     if active == 1 {
                         let l = active_idx[0];
                         let mut v = lane_v[l];
-                        let mut s = lane_s[l];
-                        for _ in 0..lane_rem[l] {
+                        for s in lane_s[l]..lane_s[l] + lane_rem[l] {
                             v = self.hash_f([adrs0, adrs1, hash_a2], lane_c[l] as u32, s as u32, v);
-                            s += 1;
                         }
                         ends[lane_c[l]] = v;
                         break;
@@ -1321,8 +1319,8 @@
                 let mut order = [0u8; 35];
                 let mut total = 0usize;
                 for rem in (1u8..=15).rev() {
-                    for c in 0..35usize {
-                        if lens[c] == rem {
+                    for (c, &len) in lens.iter().enumerate() {
+                        if len == rem {
                             order[total] = c as u8;
                             total += 1;
                         }
@@ -1350,12 +1348,12 @@
                     let mut active = 0usize;
                     let mut min_rem = 255u8;
                     let mut active_idx = [0usize; 3];
-                    for l in 0..3 {
-                        if lane_rem[l] > 0 {
+                    for (l, &rem) in lane_rem.iter().enumerate() {
+                        if rem > 0 {
                             active_idx[active] = l;
                             active += 1;
-                            if lane_rem[l] < min_rem {
-                                min_rem = lane_rem[l];
+                            if rem < min_rem {
+                                min_rem = rem;
                             }
                         }
                     }
@@ -1365,10 +1363,8 @@
                     if active == 1 {
                         let l = active_idx[0];
                         let mut v = lane_v[l];
-                        let mut s = lane_s[l];
-                        for _ in 0..lane_rem[l] {
+                        for s in lane_s[l]..lane_s[l] + lane_rem[l] {
                             v = self.hash_f([adrs0, adrs1, hash_a2], lane_c[l] as u32, s as u32, v);
-                            s += 1;
                         }
                         sig[lane_c[l]] = v;
                         break;

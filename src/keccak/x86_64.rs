@@ -1,3 +1,4 @@
+#![allow(unsafe_op_in_unsafe_fn)]
 //! Native `x86_64` AVX-512 8-way vertical Keccak-f[1600] backend for FIPS 205
 //! `SLH-DSA-SHAKE-128{s,f}` (runtime-dispatched via `is_x86_feature_detected!("avx512f")`).
 //!
@@ -12,83 +13,301 @@ use crate::params::{ADRS_WOTS_HASH, ADRS_WOTS_PK, ADRS_WOTS_PRF};
 
 use core::arch::x86_64::*;
 
-/// Zero-spill 8-way vertical AVX-512 Keccak-f[1600] (`25` `zmm` state regs <= `32` `zmm` regs!).
+macro_rules! keccak_8way_round_tm {
+    ($a0:ident,$a1:ident,$a2:ident,$a3:ident,$a4:ident,
+     $a5:ident,$a6:ident,$a7:ident,$a8:ident,$a9:ident,
+     $a10:ident,$a11:ident,$a12:ident,$a13:ident,$a14:ident,
+     $a15:ident,$a16:ident,$a17:ident,$a18:ident,$a19:ident,
+     $a20:ident,$a21:ident,$a22:ident,$a23:ident,$a24:ident,
+     $rc:expr) => {{
+        let c0 = _mm512_ternarylogic_epi64($a0, $a5, _mm512_ternarylogic_epi64($a10, $a15, $a20, 0x96), 0x96);
+        let c1 = _mm512_ternarylogic_epi64($a1, $a6, _mm512_ternarylogic_epi64($a11, $a16, $a21, 0x96), 0x96);
+        let c2 = _mm512_ternarylogic_epi64($a2, $a7, _mm512_ternarylogic_epi64($a12, $a17, $a22, 0x96), 0x96);
+        let c3 = _mm512_ternarylogic_epi64($a3, $a8, _mm512_ternarylogic_epi64($a13, $a18, $a23, 0x96), 0x96);
+        let c4 = _mm512_ternarylogic_epi64($a4, $a9, _mm512_ternarylogic_epi64($a14, $a19, $a24, 0x96), 0x96);
+
+        let r0 = _mm512_rol_epi64(c1, 1);
+        let r1 = _mm512_rol_epi64(c2, 1);
+        let r2 = _mm512_rol_epi64(c3, 1);
+        let r3 = _mm512_rol_epi64(c4, 1);
+        let r4 = _mm512_rol_epi64(c0, 1);
+
+        // Theta-merged Rho+Pi: fold d_x = c_{x-1} ^ r_x directly into vpternlogq(0x96) (90 uops/round!).
+        $a0 = _mm512_ternarylogic_epi64($a0, c4, r0, 0x96);
+        let t = $a1;
+        $a1  = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a6,  c0, r1, 0x96), 44);
+        $a6  = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a9,  c3, r4, 0x96), 20);
+        $a9  = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a22, c1, r2, 0x96), 61);
+        $a22 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a14, c3, r4, 0x96), 39);
+        $a14 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a20, c4, r0, 0x96), 18);
+        $a20 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a2,  c1, r2, 0x96), 62);
+        $a2  = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a12, c1, r2, 0x96), 43);
+        $a12 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a13, c2, r3, 0x96), 25);
+        $a13 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a19, c3, r4, 0x96), 8);
+        $a19 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a23, c2, r3, 0x96), 56);
+        $a23 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a15, c4, r0, 0x96), 41);
+        $a15 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a4,  c3, r4, 0x96), 27);
+        $a4  = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a24, c3, r4, 0x96), 14);
+        $a24 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a21, c0, r1, 0x96), 2);
+        $a21 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a8,  c2, r3, 0x96), 55);
+        $a8  = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a16, c0, r1, 0x96), 45);
+        $a16 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a5,  c4, r0, 0x96), 36);
+        $a5  = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a3,  c2, r3, 0x96), 28);
+        $a3  = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a18, c2, r3, 0x96), 21);
+        $a18 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a17, c1, r2, 0x96), 15);
+        $a17 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a11, c0, r1, 0x96), 10);
+        $a11 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a7,  c1, r2, 0x96), 6);
+        $a7  = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a10, c4, r0, 0x96), 3);
+        $a10 = _mm512_rol_epi64(_mm512_ternarylogic_epi64(t,    c0, r1, 0x96), 1);
+
+        macro_rules! chi_row {
+            ($x0:ident, $x1:ident, $x2:ident, $x3:ident, $x4:ident) => {{
+                let t0 = _mm512_ternarylogic_epi64($x0, $x1, $x2, 0xD2);
+                let t1 = _mm512_ternarylogic_epi64($x1, $x2, $x3, 0xD2);
+                $x2 = _mm512_ternarylogic_epi64($x2, $x3, $x4, 0xD2);
+                $x3 = _mm512_ternarylogic_epi64($x3, $x4, $x0, 0xD2);
+                $x4 = _mm512_ternarylogic_epi64($x4, $x0, $x1, 0xD2);
+                $x0 = t0;
+                $x1 = t1;
+            }};
+        }
+        chi_row!($a0, $a1, $a2, $a3, $a4);
+        $a0 = _mm512_xor_si512($a0, _mm512_set1_epi64($rc as i64));
+        chi_row!($a5, $a6, $a7, $a8, $a9);
+        chi_row!($a10, $a11, $a12, $a13, $a14);
+        chi_row!($a15, $a16, $a17, $a18, $a19);
+        chi_row!($a20, $a21, $a22, $a23, $a24);
+    }};
+}
+
+macro_rules! keccak_8way_r23_trunc {
+    ($a0:ident,$a1:ident,$a2:ident,$a3:ident,$a4:ident,
+     $a5:ident,$a6:ident,$a7:ident,$a8:ident,$a9:ident,
+     $a10:ident,$a11:ident,$a12:ident,$a13:ident,$a14:ident,
+     $a15:ident,$a16:ident,$a17:ident,$a18:ident,$a19:ident,
+     $a20:ident,$a21:ident,$a22:ident,$a23:ident,$a24:ident) => {{
+        let c0 = _mm512_ternarylogic_epi64($a0, $a5, _mm512_ternarylogic_epi64($a10, $a15, $a20, 0x96), 0x96);
+        let c1 = _mm512_ternarylogic_epi64($a1, $a6, _mm512_ternarylogic_epi64($a11, $a16, $a21, 0x96), 0x96);
+        let c2 = _mm512_ternarylogic_epi64($a2, $a7, _mm512_ternarylogic_epi64($a12, $a17, $a22, 0x96), 0x96);
+        let c3 = _mm512_ternarylogic_epi64($a3, $a8, _mm512_ternarylogic_epi64($a13, $a18, $a23, 0x96), 0x96);
+        let c4 = _mm512_ternarylogic_epi64($a4, $a9, _mm512_ternarylogic_epi64($a14, $a19, $a24, 0x96), 0x96);
+
+        let r0 = _mm512_rol_epi64(c1, 1);
+        let r1 = _mm512_rol_epi64(c2, 1);
+        let r2 = _mm512_rol_epi64(c3, 1);
+        let r3 = _mm512_rol_epi64(c4, 1);
+
+        let b0 = _mm512_ternarylogic_epi64($a0, c4, r0, 0x96);
+        let b1 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a6,  c0, r1, 0x96), 44);
+        let b2 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a12, c1, r2, 0x96), 43);
+        let b3 = _mm512_rol_epi64(_mm512_ternarylogic_epi64($a18, c2, r3, 0x96), 21);
+
+        let out0 = _mm512_xor_si512(
+            _mm512_ternarylogic_epi64(b0, b1, b2, 0xD2),
+            _mm512_set1_epi64(KECCAK_RC[23] as i64),
+        );
+        let out1 = _mm512_ternarylogic_epi64(b1, b2, b3, 0xD2);
+        (out0, out1)
+    }};
+}
+
+/// Zero-spill Theta-merged 8-way vertical AVX-512 Keccak-f[1600] (90 ZMM uops/round).
 #[inline]
 #[target_feature(enable = "avx512f")]
 unsafe fn keccak_f1600_8way_avx512(st: &mut [__m512i; 25]) {
-        let mut a0 = st[0]; let mut a1 = st[1]; let mut a2 = st[2]; let mut a3 = st[3]; let mut a4 = st[4];
-        let mut a5 = st[5]; let mut a6 = st[6]; let mut a7 = st[7]; let mut a8 = st[8]; let mut a9 = st[9];
-        let mut a10 = st[10]; let mut a11 = st[11]; let mut a12 = st[12]; let mut a13 = st[13]; let mut a14 = st[14];
-        let mut a15 = st[15]; let mut a16 = st[16]; let mut a17 = st[17]; let mut a18 = st[18]; let mut a19 = st[19];
-        let mut a20 = st[20]; let mut a21 = st[21]; let mut a22 = st[22]; let mut a23 = st[23]; let mut a24 = st[24];
+    let mut a0 = st[0]; let mut a1 = st[1]; let mut a2 = st[2]; let mut a3 = st[3]; let mut a4 = st[4];
+    let mut a5 = st[5]; let mut a6 = st[6]; let mut a7 = st[7]; let mut a8 = st[8]; let mut a9 = st[9];
+    let mut a10 = st[10]; let mut a11 = st[11]; let mut a12 = st[12]; let mut a13 = st[13]; let mut a14 = st[14];
+    let mut a15 = st[15]; let mut a16 = st[16]; let mut a17 = st[17]; let mut a18 = st[18]; let mut a19 = st[19];
+    let mut a20 = st[20]; let mut a21 = st[21]; let mut a22 = st[22]; let mut a23 = st[23]; let mut a24 = st[24];
 
-        for &rc in &KECCAK_RC {
-            let c0 = _mm512_ternarylogic_epi64(a0, a5, _mm512_ternarylogic_epi64(a10, a15, a20, 0x96), 0x96);
-            let c1 = _mm512_ternarylogic_epi64(a1, a6, _mm512_ternarylogic_epi64(a11, a16, a21, 0x96), 0x96);
-            let c2 = _mm512_ternarylogic_epi64(a2, a7, _mm512_ternarylogic_epi64(a12, a17, a22, 0x96), 0x96);
-            let c3 = _mm512_ternarylogic_epi64(a3, a8, _mm512_ternarylogic_epi64(a13, a18, a23, 0x96), 0x96);
-            let c4 = _mm512_ternarylogic_epi64(a4, a9, _mm512_ternarylogic_epi64(a14, a19, a24, 0x96), 0x96);
+    for &rc in &KECCAK_RC {
+        keccak_8way_round_tm!(
+            a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14,
+            a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, rc
+        );
+    }
 
-            let d0 = _mm512_xor_si512(c4, _mm512_rol_epi64(c1, 1));
-            let d1 = _mm512_xor_si512(c0, _mm512_rol_epi64(c2, 1));
-            let d2 = _mm512_xor_si512(c1, _mm512_rol_epi64(c3, 1));
-            let d3 = _mm512_xor_si512(c2, _mm512_rol_epi64(c4, 1));
-            let d4 = _mm512_xor_si512(c3, _mm512_rol_epi64(c0, 1));
-
-            a0 = _mm512_xor_si512(a0, d0);
-            let t = a1;
-            a1  = _mm512_rol_epi64(_mm512_xor_si512(a6,  d1), 44);
-            a6  = _mm512_rol_epi64(_mm512_xor_si512(a9,  d4), 20);
-            a9  = _mm512_rol_epi64(_mm512_xor_si512(a22, d2), 61);
-            a22 = _mm512_rol_epi64(_mm512_xor_si512(a14, d4), 39);
-            a14 = _mm512_rol_epi64(_mm512_xor_si512(a20, d0), 18);
-            a20 = _mm512_rol_epi64(_mm512_xor_si512(a2,  d2), 62);
-            a2  = _mm512_rol_epi64(_mm512_xor_si512(a12, d2), 43);
-            a12 = _mm512_rol_epi64(_mm512_xor_si512(a13, d3), 25);
-            a13 = _mm512_rol_epi64(_mm512_xor_si512(a19, d4), 8);
-            a19 = _mm512_rol_epi64(_mm512_xor_si512(a23, d3), 56);
-            a23 = _mm512_rol_epi64(_mm512_xor_si512(a15, d0), 41);
-            a15 = _mm512_rol_epi64(_mm512_xor_si512(a4,  d4), 27);
-            a4  = _mm512_rol_epi64(_mm512_xor_si512(a24, d4), 14);
-            a24 = _mm512_rol_epi64(_mm512_xor_si512(a21, d1), 2);
-            a21 = _mm512_rol_epi64(_mm512_xor_si512(a8,  d3), 55);
-            a8  = _mm512_rol_epi64(_mm512_xor_si512(a16, d1), 45);
-            a16 = _mm512_rol_epi64(_mm512_xor_si512(a5,  d0), 36);
-            a5  = _mm512_rol_epi64(_mm512_xor_si512(a3,  d3), 28);
-            a3  = _mm512_rol_epi64(_mm512_xor_si512(a18, d3), 21);
-            a18 = _mm512_rol_epi64(_mm512_xor_si512(a17, d2), 15);
-            a17 = _mm512_rol_epi64(_mm512_xor_si512(a11, d1), 10);
-            a11 = _mm512_rol_epi64(_mm512_xor_si512(a7,  d2), 6);
-            a7  = _mm512_rol_epi64(_mm512_xor_si512(a10, d0), 3);
-            a10 = _mm512_rol_epi64(_mm512_xor_si512(t,   d1), 1);
-
-            // 1-cycle Chi via vpternlogq(0xD2): r0 ^ (~r1 & r2) across 8x 64-bit lanes!
-            macro_rules! chi_avx512 {
-                ($r0:ident, $r1:ident, $r2:ident, $r3:ident, $r4:ident) => {{
-                    let t0 = _mm512_ternarylogic_epi64($r0, $r1, $r2, 0xD2);
-                    let t1 = _mm512_ternarylogic_epi64($r1, $r2, $r3, 0xD2);
-                    $r2 = _mm512_ternarylogic_epi64($r2, $r3, $r4, 0xD2);
-                    $r3 = _mm512_ternarylogic_epi64($r3, $r4, $r0, 0xD2);
-                    $r4 = _mm512_ternarylogic_epi64($r4, $r0, $r1, 0xD2);
-                    $r0 = t0;
-                    $r1 = t1;
-                }};
-            }
-            chi_avx512!(a0, a1, a2, a3, a4);
-            a0 = _mm512_xor_si512(a0, _mm512_set1_epi64(rc as i64));
-            chi_avx512!(a5, a6, a7, a8, a9);
-            chi_avx512!(a10, a11, a12, a13, a14);
-            chi_avx512!(a15, a16, a17, a18, a19);
-            chi_avx512!(a20, a21, a22, a23, a24);
-        }
-
-        st[0] = a0; st[1] = a1; st[2] = a2; st[3] = a3; st[4] = a4;
-        st[5] = a5; st[6] = a6; st[7] = a7; st[8] = a8; st[9] = a9;
-        st[10] = a10; st[11] = a11; st[12] = a12; st[13] = a13; st[14] = a14;
-        st[15] = a15; st[16] = a16; st[17] = a17; st[18] = a18; st[19] = a19;
-        st[20] = a20; st[21] = a21; st[22] = a22; st[23] = a23; st[24] = a24;
+    st[0] = a0; st[1] = a1; st[2] = a2; st[3] = a3; st[4] = a4;
+    st[5] = a5; st[6] = a6; st[7] = a7; st[8] = a8; st[9] = a9;
+    st[10] = a10; st[11] = a11; st[12] = a12; st[13] = a13; st[14] = a14;
+    st[15] = a15; st[16] = a16; st[17] = a17; st[18] = a18; st[19] = a19;
+    st[20] = a20; st[21] = a21; st[22] = a22; st[23] = a23; st[24] = a24;
 }
 
+/// Per-lane 8-way AVX-512 Keccak `F`/`PRF` (peeled sparse R0, 22 Theta-merged rounds, truncated R23).
+#[inline]
+#[target_feature(enable = "avx512f")]
+unsafe fn hash_f_8way_perlane_avx512(
+    s0: __m512i,
+    s1: __m512i,
+    s2: __m512i,
+    s3: __m512i,
+    s4: __m512i,
+    s5: __m512i,
+    s6: __m512i,
+    s7: __m512i,
+) -> (__m512i, __m512i) {
+    let s8 = _mm512_set1_epi64(0x1F);
+    let s16 = _mm512_set1_epi64(0x8000_0000_0000_0000u64 as i64);
+
+    let c0 = _mm512_xor_si512(s0, s5);
+    let c1 = _mm512_ternarylogic_epi64(s1, s6, s16, 0x96);
+    let c2 = _mm512_xor_si512(s2, s7);
+    let c3 = _mm512_xor_si512(s3, s8);
+    let c4 = s4;
+
+    let d0 = _mm512_xor_si512(c4, _mm512_rol_epi64(c1, 1));
+    let d1 = _mm512_xor_si512(c0, _mm512_rol_epi64(c2, 1));
+    let d2 = _mm512_xor_si512(c1, _mm512_rol_epi64(c3, 1));
+    let d3 = _mm512_xor_si512(c2, _mm512_rol_epi64(c4, 1));
+    let d4 = _mm512_xor_si512(c3, _mm512_rol_epi64(c0, 1));
+
+    let mut a0  = _mm512_xor_si512(s0, d0);
+    let mut a1  = _mm512_rol_epi64(_mm512_xor_si512(s6, d1), 44);
+    let mut a6  = _mm512_rol_epi64(d4, 20);
+    let mut a9  = _mm512_rol_epi64(d2, 61);
+    let mut a22 = _mm512_rol_epi64(d4, 39);
+    let mut a14 = _mm512_rol_epi64(d0, 18);
+    let mut a20 = _mm512_rol_epi64(_mm512_xor_si512(s2, d2), 62);
+    let mut a2  = _mm512_rol_epi64(d2, 43);
+    let mut a12 = _mm512_rol_epi64(d3, 25);
+    let mut a13 = _mm512_rol_epi64(d4, 8);
+    let mut a19 = _mm512_rol_epi64(d3, 56);
+    let mut a23 = _mm512_rol_epi64(d0, 41);
+    let mut a15 = _mm512_rol_epi64(_mm512_xor_si512(s4, d4), 27);
+    let mut a4  = _mm512_rol_epi64(d4, 14);
+    let mut a24 = _mm512_rol_epi64(d1, 2);
+    let mut a21 = _mm512_rol_epi64(_mm512_xor_si512(s8, d3), 55);
+    let mut a8  = _mm512_rol_epi64(_mm512_xor_si512(s16, d1), 45);
+    let mut a16 = _mm512_rol_epi64(_mm512_xor_si512(s5, d0), 36);
+    let mut a5  = _mm512_rol_epi64(_mm512_xor_si512(s3, d3), 28);
+    let mut a3  = _mm512_rol_epi64(d3, 21);
+    let mut a18 = _mm512_rol_epi64(d2, 15);
+    let mut a17 = _mm512_rol_epi64(d1, 10);
+    let mut a11 = _mm512_rol_epi64(_mm512_xor_si512(s7, d2), 6);
+    let mut a7  = _mm512_rol_epi64(d0, 3);
+    let mut a10 = _mm512_rol_epi64(_mm512_xor_si512(s1, d1), 1);
+
+    macro_rules! chi_avx512 {
+        ($r0:ident, $r1:ident, $r2:ident, $r3:ident, $r4:ident) => {{
+            let t0 = _mm512_ternarylogic_epi64($r0, $r1, $r2, 0xD2);
+            let t1 = _mm512_ternarylogic_epi64($r1, $r2, $r3, 0xD2);
+            $r2 = _mm512_ternarylogic_epi64($r2, $r3, $r4, 0xD2);
+            $r3 = _mm512_ternarylogic_epi64($r3, $r4, $r0, 0xD2);
+            $r4 = _mm512_ternarylogic_epi64($r4, $r0, $r1, 0xD2);
+            $r0 = t0;
+            $r1 = t1;
+        }};
+    }
+    chi_avx512!(a0, a1, a2, a3, a4);
+    a0 = _mm512_xor_si512(a0, _mm512_set1_epi64(KECCAK_RC[0] as i64));
+    chi_avx512!(a5, a6, a7, a8, a9);
+    chi_avx512!(a10, a11, a12, a13, a14);
+    chi_avx512!(a15, a16, a17, a18, a19);
+    chi_avx512!(a20, a21, a22, a23, a24);
+
+    for &rc in &KECCAK_RC[1..23] {
+        keccak_8way_round_tm!(
+            a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14,
+            a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, rc
+        );
+    }
+
+    keccak_8way_r23_trunc!(
+        a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14,
+        a15, a16, a17, a18, a19, a20, a21, a22, a23, a24
+    )
+}
+
+/// Per-lane 8-way AVX-512 Keccak `H` (peeled sparse R0, 22 Theta-merged rounds, truncated R23).
+#[inline]
+#[target_feature(enable = "avx512f")]
+unsafe fn hash_h_8way_perlane_avx512(
+    s0: __m512i,
+    s1: __m512i,
+    s2: __m512i,
+    s3: __m512i,
+    s4: __m512i,
+    s5: __m512i,
+    s6: __m512i,
+    s7: __m512i,
+    s8: __m512i,
+    s9: __m512i,
+) -> (__m512i, __m512i) {
+    let s10 = _mm512_set1_epi64(0x1F);
+    let s16 = _mm512_set1_epi64(0x8000_0000_0000_0000u64 as i64);
+
+    let c0 = _mm512_ternarylogic_epi64(s0, s5, s10, 0x96);
+    let c1 = _mm512_ternarylogic_epi64(s1, s6, s16, 0x96);
+    let c2 = _mm512_xor_si512(s2, s7);
+    let c3 = _mm512_xor_si512(s3, s8);
+    let c4 = _mm512_xor_si512(s4, s9);
+
+    let d0 = _mm512_xor_si512(c4, _mm512_rol_epi64(c1, 1));
+    let d1 = _mm512_xor_si512(c0, _mm512_rol_epi64(c2, 1));
+    let d2 = _mm512_xor_si512(c1, _mm512_rol_epi64(c3, 1));
+    let d3 = _mm512_xor_si512(c2, _mm512_rol_epi64(c4, 1));
+    let d4 = _mm512_xor_si512(c3, _mm512_rol_epi64(c0, 1));
+
+    let mut a0  = _mm512_xor_si512(s0, d0);
+    let mut a1  = _mm512_rol_epi64(_mm512_xor_si512(s6, d1), 44);
+    let mut a6  = _mm512_rol_epi64(_mm512_xor_si512(s9, d4), 20);
+    let mut a9  = _mm512_rol_epi64(d2, 61);
+    let mut a22 = _mm512_rol_epi64(d4, 39);
+    let mut a14 = _mm512_rol_epi64(d0, 18);
+    let mut a20 = _mm512_rol_epi64(_mm512_xor_si512(s2, d2), 62);
+    let mut a2  = _mm512_rol_epi64(d2, 43);
+    let mut a12 = _mm512_rol_epi64(d3, 25);
+    let mut a13 = _mm512_rol_epi64(d4, 8);
+    let mut a19 = _mm512_rol_epi64(d3, 56);
+    let mut a23 = _mm512_rol_epi64(d0, 41);
+    let mut a15 = _mm512_rol_epi64(_mm512_xor_si512(s4, d4), 27);
+    let mut a4  = _mm512_rol_epi64(d4, 14);
+    let mut a24 = _mm512_rol_epi64(d1, 2);
+    let mut a21 = _mm512_rol_epi64(_mm512_xor_si512(s8, d3), 55);
+    let mut a8  = _mm512_rol_epi64(_mm512_xor_si512(s16, d1), 45);
+    let mut a16 = _mm512_rol_epi64(_mm512_xor_si512(s5, d0), 36);
+    let mut a5  = _mm512_rol_epi64(_mm512_xor_si512(s3, d3), 28);
+    let mut a3  = _mm512_rol_epi64(d3, 21);
+    let mut a18 = _mm512_rol_epi64(d2, 15);
+    let mut a17 = _mm512_rol_epi64(d1, 10);
+    let mut a11 = _mm512_rol_epi64(_mm512_xor_si512(s7, d2), 6);
+    let mut a7  = _mm512_rol_epi64(_mm512_xor_si512(s10, d0), 3);
+    let mut a10 = _mm512_rol_epi64(_mm512_xor_si512(s1, d1), 1);
+
+    macro_rules! chi_avx512 {
+        ($r0:ident, $r1:ident, $r2:ident, $r3:ident, $r4:ident) => {{
+            let t0 = _mm512_ternarylogic_epi64($r0, $r1, $r2, 0xD2);
+            let t1 = _mm512_ternarylogic_epi64($r1, $r2, $r3, 0xD2);
+            $r2 = _mm512_ternarylogic_epi64($r2, $r3, $r4, 0xD2);
+            $r3 = _mm512_ternarylogic_epi64($r3, $r4, $r0, 0xD2);
+            $r4 = _mm512_ternarylogic_epi64($r4, $r0, $r1, 0xD2);
+            $r0 = t0;
+            $r1 = t1;
+        }};
+    }
+    chi_avx512!(a0, a1, a2, a3, a4);
+    a0 = _mm512_xor_si512(a0, _mm512_set1_epi64(KECCAK_RC[0] as i64));
+    chi_avx512!(a5, a6, a7, a8, a9);
+    chi_avx512!(a10, a11, a12, a13, a14);
+    chi_avx512!(a15, a16, a17, a18, a19);
+    chi_avx512!(a20, a21, a22, a23, a24);
+
+    for &rc in &KECCAK_RC[1..23] {
+        keccak_8way_round_tm!(
+            a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14,
+            a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, rc
+        );
+    }
+
+    keccak_8way_r23_trunc!(
+        a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14,
+        a15, a16, a17, a18, a19, a20, a21, a22, a23, a24
+    )
+}
+
+/// Specialized 8-way AVX-512 Keccak-f[1600] for single-block `F`/`PRF` (broadcast `pk_seed`/`adrs0..1`).
 #[inline]
 #[target_feature(enable = "avx512f")]
 unsafe fn hash_f_8way_avx512(
@@ -101,23 +320,20 @@ unsafe fn hash_f_8way_avx512(
     inp1: __m512i,
 ) -> (__m512i, __m512i) {
     unsafe {
-        let z = _mm512_setzero_si512();
-        let mut st = [z; 25];
-        st[0] = _mm512_set1_epi64(pk_seed[0] as i64);
-        st[1] = _mm512_set1_epi64(pk_seed[1] as i64);
-        st[2] = _mm512_set1_epi64(adrs0 as i64);
-        st[3] = _mm512_set1_epi64(adrs1 as i64);
-        st[4] = adrs2;
-        st[5] = adrs3;
-        st[6] = inp0;
-        st[7] = inp1;
-        st[8] = _mm512_set1_epi64(0x1F);
-        st[16] = _mm512_set1_epi64(0x8000_0000_0000_0000u64 as i64);
-        keccak_f1600_8way_avx512(&mut st);
-        (st[0], st[1])
+        hash_f_8way_perlane_avx512(
+            _mm512_set1_epi64(pk_seed[0] as i64),
+            _mm512_set1_epi64(pk_seed[1] as i64),
+            _mm512_set1_epi64(adrs0 as i64),
+            _mm512_set1_epi64(adrs1 as i64),
+            adrs2,
+            adrs3,
+            inp0,
+            inp1,
+        )
     }
 }
 
+/// Specialized 8-way AVX-512 Keccak-f[1600] for single-block `H` (broadcast `pk_seed`/`adrs0..2`).
 #[inline]
 #[target_feature(enable = "avx512f")]
 unsafe fn hash_h_8way_avx512(
@@ -130,22 +346,18 @@ unsafe fn hash_h_8way_avx512(
     r1: __m512i,
 ) -> (__m512i, __m512i) {
     unsafe {
-        let z = _mm512_setzero_si512();
-        let mut st = [z; 25];
-        st[0] = _mm512_set1_epi64(pk_seed[0] as i64);
-        st[1] = _mm512_set1_epi64(pk_seed[1] as i64);
-        st[2] = _mm512_set1_epi64(adrs02[0] as i64);
-        st[3] = _mm512_set1_epi64(adrs02[1] as i64);
-        st[4] = _mm512_set1_epi64(adrs02[2] as i64);
-        st[5] = adrs3;
-        st[6] = l0;
-        st[7] = l1;
-        st[8] = r0;
-        st[9] = r1;
-        st[10] = _mm512_set1_epi64(0x1F);
-        st[16] = _mm512_set1_epi64(0x8000_0000_0000_0000u64 as i64);
-        keccak_f1600_8way_avx512(&mut st);
-        (st[0], st[1])
+        hash_h_8way_perlane_avx512(
+            _mm512_set1_epi64(pk_seed[0] as i64),
+            _mm512_set1_epi64(pk_seed[1] as i64),
+            _mm512_set1_epi64(adrs02[0] as i64),
+            _mm512_set1_epi64(adrs02[1] as i64),
+            _mm512_set1_epi64(adrs02[2] as i64),
+            adrs3,
+            l0,
+            l1,
+            r0,
+            r1,
+        )
     }
 }
 
@@ -259,7 +471,10 @@ impl ShakeContext {
             let v_sk0 = _mm512_set1_epi64(sk_seed[0] as i64);
             let v_sk1 = _mm512_set1_epi64(sk_seed[1] as i64);
 
-            let mut ends = [[[0u64; 2]; 35]; 8];
+            let z = _mm512_setzero_si512();
+            // Keep chain ends directly in ZMM vector columns (eliminates all 35x8 scatter/gather transposes!).
+            let mut ends0 = [z; 35];
+            let mut ends1 = [z; 35];
             let mut tmp8 = [[0u64; 2]; 8];
 
             for c in 0..35u32 {
@@ -293,14 +508,11 @@ impl ShakeContext {
                         tbl[c as usize][step as usize + 1] = tmp8[cap_lf];
                     }
                 }
-                store_8_shake(v0, v1, &mut tmp8);
-                for l in 0..8 {
-                    ends[l][c as usize] = tmp8[l];
-                }
+                ends0[c as usize] = v0;
+                ends1[c as usize] = v1;
             }
 
-            // 8-way AVX-512 T_35 (5 Keccak-f[1600] blocks for all 8 leaves simultaneously!)
-            let z = _mm512_setzero_si512();
+            // 8-way AVX-512 T_35 (5 Keccak-f[1600] blocks for all 8 leaves directly from ZMM columns!)
             let mut st = [z; 25];
             st[0] = _mm512_set1_epi64(self.pk_seed[0] as i64);
             st[1] = _mm512_set1_epi64(self.pk_seed[1] as i64);
@@ -311,17 +523,17 @@ impl ShakeContext {
 
             let mut lane = 6usize;
             for c in 0..35usize {
-                for w in 0..2usize {
-                    let mut col = [0u64; 8];
-                    for l in 0..8 {
-                        col[l] = ends[l][c][w];
-                    }
-                    st[lane] = _mm512_xor_si512(st[lane], _mm512_loadu_si512(col.as_ptr() as *const __m512i));
-                    lane += 1;
-                    if lane == 17 {
-                        keccak_f1600_8way_avx512(&mut st);
-                        lane = 0;
-                    }
+                st[lane] = _mm512_xor_si512(st[lane], ends0[c]);
+                lane += 1;
+                if lane == 17 {
+                    keccak_f1600_8way_avx512(&mut st);
+                    lane = 0;
+                }
+                st[lane] = _mm512_xor_si512(st[lane], ends1[c]);
+                lane += 1;
+                if lane == 17 {
+                    keccak_f1600_8way_avx512(&mut st);
+                    lane = 0;
                 }
             }
             st[lane] = _mm512_xor_si512(st[lane], _mm512_set1_epi64(0x1F));
@@ -823,6 +1035,95 @@ impl ShakeContext {
         }
     }
 
+    /// 8-way AVX-512 FORS path verifier walking up to 8 independent FORS trees simultaneously.
+    pub fn fors_verify_8trees_fast(
+        &self,
+        adrs_tree: [u64; 3],
+        height: usize,
+        idxs: [u32; 8],
+        sks: [ShakeNode; 8],
+        sig: &[u8],
+        base_pos: [usize; 8],
+        count: usize,
+    ) -> [ShakeNode; 8] {
+        if std::is_x86_feature_detected!("avx512f") {
+            unsafe { self.fors_verify_8trees_avx512(adrs_tree, height, idxs, sks, sig, base_pos) }
+        } else {
+            let mut out = [[0u64; 2]; 8];
+            for l in 0..count {
+                let mut tree_idx = idxs[l];
+                let mut node = self.hash_f(adrs_tree, 0, tree_idx, sks[l]);
+                for h in 1..=height {
+                    let a_off = base_pos[l] + h * 16;
+                    let auth = bytes_to_shake_node(sig[a_off..a_off + 16].try_into().unwrap());
+                    let is_right = (tree_idx & 1) == 1;
+                    tree_idx >>= 1;
+                    node = if is_right {
+                        self.hash_h(adrs_tree, h as u32, tree_idx, auth, node)
+                    } else {
+                        self.hash_h(adrs_tree, h as u32, tree_idx, node, auth)
+                    };
+                }
+                out[l] = node;
+            }
+            out
+        }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    unsafe fn fors_verify_8trees_avx512(
+        &self,
+        adrs_tree: [u64; 3],
+        height: usize,
+        mut idxs: [u32; 8],
+        sks: [ShakeNode; 8],
+        sig: &[u8],
+        base_pos: [usize; 8],
+    ) -> [ShakeNode; 8] {
+        unsafe {
+            let v_a2 = _mm512_set1_epi64(adrs_tree[2] as i64);
+            let mut a3_arr = [0u64; 8];
+            for l in 0..8usize {
+                a3_arr[l] = (idxs[l].swap_bytes() as u64) << 32;
+            }
+            let a3_0 = _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i);
+            let (sk0, sk1) = load_8_shake(&sks);
+            let (mut n0, mut n1) = hash_f_8way_avx512(
+                self.pk_seed,
+                adrs_tree[0],
+                adrs_tree[1],
+                v_a2,
+                a3_0,
+                sk0,
+                sk1,
+            );
+            let mut auths = [[0u64; 2]; 8];
+            for h in 1..=height {
+                let h_sw = (h as u32).swap_bytes() as u64;
+                let mut mask: u8 = 0;
+                for l in 0..8usize {
+                    let a_off = base_pos[l] + h * 16;
+                    auths[l] = bytes_to_shake_node(sig[a_off..a_off + 16].try_into().unwrap());
+                    if (idxs[l] & 1) == 1 {
+                        mask |= 1u8 << l;
+                    }
+                    idxs[l] >>= 1;
+                    a3_arr[l] = h_sw | ((idxs[l].swap_bytes() as u64) << 32);
+                }
+                let (au0, au1) = load_8_shake(&auths);
+                let l0 = _mm512_mask_blend_epi64(mask, n0, au0);
+                let l1 = _mm512_mask_blend_epi64(mask, n1, au1);
+                let r0 = _mm512_mask_blend_epi64(mask, au0, n0);
+                let r1 = _mm512_mask_blend_epi64(mask, au1, n1);
+                let a3 = _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i);
+                (n0, n1) = hash_h_8way_avx512(self.pk_seed, adrs_tree, a3, l0, l1, r0, r1);
+            }
+            let mut out = [[0u64; 2]; 8];
+            store_8_shake(n0, n1, &mut out);
+            out
+        }
+    }
+
     pub fn fors_verify_3trees_fast(
         &self,
         adrs_tree: [u64; 3],
@@ -852,4 +1153,323 @@ impl ShakeContext {
         }
         nodes
     }
+}
+
+/// Cross-signature 8-way lockstep AVX-512 FIPS 205 `SLH-DSA-SHAKE` batch verifier with
+/// 15-bucket prefix-sweep WOTS+ compaction (0% step divergence, 100% vectorized FORS / T_k / T_35 / XMSS).
+#[target_feature(enable = "avx512f")]
+pub unsafe fn verify_8sigs_avx512<P: crate::params::Sha2Cat1Params>(
+    items: &[(&[u8; 32], &[u8], &[u8], &[u8]); 8],
+) -> [bool; 8] {
+    use crate::keccak::shake_node_to_bytes;
+    use crate::params::{ADRS_FORS_ROOTS, ADRS_FORS_TREE, ADRS_TREE, N};
+    use crate::slh_shake::{h_msg_shake, parse_digest_shake_stack, wots_lengths_shake};
+
+    let mut pk_seeds = [[0u64; 2]; 8];
+    let mut pk_roots = [[0u8; 16]; 8];
+    let mut idx_trees = [0u64; 8];
+    let mut idx_leaves = [0u32; 8];
+    let mut fors_indices = [[0u32; 33]; 8];
+    let mut layers = [[(0u64, 0u32); 22]; 8];
+
+    for l in 0..8usize {
+        let (pk, ctx_bytes, msg, sig) = items[l];
+        let mut pk_seed_b = [0u8; N];
+        pk_seed_b.copy_from_slice(&pk[..16]);
+        pk_roots[l].copy_from_slice(&pk[16..32]);
+        pk_seeds[l] = bytes_to_shake_node(&pk_seed_b);
+
+        let mut r = [0u8; N];
+        r.copy_from_slice(&sig[..16]);
+        let mut digest_buf = [0u8; 34];
+        if P::M == 30 {
+            digest_buf[..30].copy_from_slice(&h_msg_shake::<30>(&r, &pk_seed_b, &pk_roots[l], ctx_bytes, msg));
+        } else {
+            digest_buf.copy_from_slice(&h_msg_shake::<34>(&r, &pk_seed_b, &pk_roots[l], ctx_bytes, msg));
+        }
+        let (it, il, fi, ly) = parse_digest_shake_stack::<P>(&digest_buf[..P::M]);
+        idx_trees[l] = it;
+        idx_leaves[l] = il;
+        fors_indices[l] = fi;
+        layers[l] = ly;
+    }
+
+    let (v_pk0, v_pk1) = load_8_shake(&pk_seeds);
+    let z = _mm512_setzero_si512();
+
+    // 1. Lockstep 8-signature FORS walk across K trees
+    let mut f_a1 = [0u64; 8];
+    let mut f_a2 = [0u64; 8];
+    let mut fpk_a2 = [0u64; 8];
+    for l in 0..8usize {
+        f_a1[l] = idx_trees[l].swap_bytes();
+        let il_sw = (idx_leaves[l].swap_bytes() as u64) << 32;
+        f_a2[l] = ((ADRS_FORS_TREE as u64) << 24) | il_sw;
+        fpk_a2[l] = ((ADRS_FORS_ROOTS as u64) << 24) | il_sw;
+    }
+    let v_f_a1 = _mm512_loadu_si512(f_a1.as_ptr() as *const __m512i);
+    let v_f_a2 = _mm512_loadu_si512(f_a2.as_ptr() as *const __m512i);
+    let v_fpk_a2 = _mm512_loadu_si512(fpk_a2.as_ptr() as *const __m512i);
+
+    let mut fors_r0 = [z; 33];
+    let mut fors_r1 = [z; 33];
+    let tree_stride = (1 + P::A) * N;
+    let mut sk_arr = [[0u64; 2]; 8];
+    let mut auth_arr = [[0u64; 2]; 8];
+    let mut tidx = [0u32; 8];
+    let mut a3_arr = [0u64; 8];
+
+    for t in 0..P::K {
+        let base_off = N + t * tree_stride;
+        for l in 0..8usize {
+            let sig = items[l].3;
+            sk_arr[l] = bytes_to_shake_node(sig[base_off..base_off + N].try_into().unwrap());
+            tidx[l] = ((t as u32) << P::A) + fors_indices[l][t];
+            a3_arr[l] = (tidx[l].swap_bytes() as u64) << 32;
+        }
+        let (sk0, sk1) = load_8_shake(&sk_arr);
+        let a3_0 = _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i);
+        let (mut n0, mut n1) = hash_f_8way_perlane_avx512(v_pk0, v_pk1, z, v_f_a1, v_f_a2, a3_0, sk0, sk1);
+        for h in 1..=P::A {
+            let h_sw = (h as u32).swap_bytes() as u64;
+            let off = base_off + h * N;
+            let mut mask: u8 = 0;
+            for l in 0..8usize {
+                let sig = items[l].3;
+                auth_arr[l] = bytes_to_shake_node(sig[off..off + N].try_into().unwrap());
+                if (tidx[l] & 1) == 1 {
+                    mask |= 1u8 << l;
+                }
+                tidx[l] >>= 1;
+                a3_arr[l] = h_sw | ((tidx[l].swap_bytes() as u64) << 32);
+            }
+            let (au0, au1) = load_8_shake(&auth_arr);
+            let l0 = _mm512_mask_blend_epi64(mask, n0, au0);
+            let l1 = _mm512_mask_blend_epi64(mask, n1, au1);
+            let r0 = _mm512_mask_blend_epi64(mask, au0, n0);
+            let r1 = _mm512_mask_blend_epi64(mask, au1, n1);
+            let a3 = _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i);
+            (n0, n1) = hash_h_8way_perlane_avx512(v_pk0, v_pk1, z, v_f_a1, v_f_a2, a3, l0, l1, r0, r1);
+        }
+        fors_r0[t] = n0;
+        fors_r1[t] = n1;
+    }
+
+    // 2. Lockstep 8-signature T_k (FORS roots compression)
+    let mut st = [z; 25];
+    st[0] = v_pk0;
+    st[1] = v_pk1;
+    st[2] = z;
+    st[3] = v_f_a1;
+    st[4] = v_fpk_a2;
+    st[5] = z;
+    let mut lane = 6usize;
+    for t in 0..P::K {
+        st[lane] = _mm512_xor_si512(st[lane], fors_r0[t]);
+        lane += 1;
+        if lane == 17 {
+            keccak_f1600_8way_avx512(&mut st);
+            lane = 0;
+        }
+        st[lane] = _mm512_xor_si512(st[lane], fors_r1[t]);
+        lane += 1;
+        if lane == 17 {
+            keccak_f1600_8way_avx512(&mut st);
+            lane = 0;
+        }
+    }
+    st[lane] = _mm512_xor_si512(st[lane], _mm512_set1_epi64(0x1F));
+    st[16] = _mm512_xor_si512(st[16], _mm512_set1_epi64(0x8000_0000_0000_0000u64 as i64));
+    keccak_f1600_8way_avx512(&mut st);
+    let mut cur0 = st[0];
+    let mut cur1 = st[1];
+
+    // 3. Layer-by-layer hypertree walk: 15-bucket prefix-sweep WOTS+ -> lockstep T_35 -> lockstep XMSS auth
+    let fors_bytes = N + P::K * tree_stride;
+    let layer_stride = (35 + P::HP) * N;
+
+    let mut cur_nodes = [[0u64; 2]; 8];
+    let mut ends_arr = [[[0u64; 2]; 35]; 8];
+    let mut b_off = [0usize; 15];
+    let mut b_end = [0usize; 15];
+    // Up to 280 active chains -> padded to 288 (36 x 8)
+    let mut c_owner = [0u8; 288];
+    let mut c_chain = [0u8; 288];
+    let mut c_pk0 = [0u64; 288];
+    let mut c_pk1 = [0u64; 288];
+    let mut c_a1 = [0u64; 288];
+    let mut c_a2 = [0u64; 288];
+    let mut c_clo = [0u64; 288];
+    let mut c_v0 = [0u64; 288];
+    let mut c_v1 = [0u64; 288];
+
+    for j in 0..P::D {
+        let layer = j as u8;
+        let a0_val = (layer as u64) << 24;
+        let v_a0 = _mm512_set1_epi64(a0_val as i64);
+        let layer_off = fors_bytes + j * layer_stride;
+
+        store_8_shake(cur0, cur1, &mut cur_nodes);
+        let mut all_lens = [[0u8; 35]; 8];
+        let mut b_cnt = [0usize; 15];
+        for l in 0..8usize {
+            all_lens[l] = wots_lengths_shake(cur_nodes[l]);
+            for c in 0..35usize {
+                let len = all_lens[l][c] as usize;
+                if len < 15 {
+                    b_cnt[len] += 1;
+                }
+            }
+        }
+        let mut acc = 0usize;
+        for s in 0..15usize {
+            b_off[s] = acc;
+            acc += b_cnt[s];
+            b_end[s] = acc;
+        }
+        let total_active = acc;
+
+        let mut l_a1 = [0u64; 8];
+        let mut l_hash_a2 = [0u64; 8];
+        let mut l_pk_a2 = [0u64; 8];
+        let mut l_tree_a2 = [0u64; 8];
+        for l in 0..8usize {
+            let (tree_j, leaf_j) = layers[l][j];
+            l_a1[l] = tree_j.swap_bytes();
+            let lf_sw = (leaf_j.swap_bytes() as u64) << 32;
+            l_hash_a2[l] = ((ADRS_WOTS_HASH as u64) << 24) | lf_sw;
+            l_pk_a2[l] = ((ADRS_WOTS_PK as u64) << 24) | lf_sw;
+            l_tree_a2[l] = (ADRS_TREE as u64) << 24;
+            let sig = items[l].3;
+            for c in 0..35usize {
+                let off = layer_off + c * N;
+                let node = bytes_to_shake_node(sig[off..off + N].try_into().unwrap());
+                let len = all_lens[l][c] as usize;
+                if len == 15 {
+                    ends_arr[l][c] = node;
+                } else {
+                    let slot = b_off[len];
+                    b_off[len] = slot + 1;
+                    c_owner[slot] = l as u8;
+                    c_chain[slot] = c as u8;
+                    c_pk0[slot] = pk_seeds[l][0];
+                    c_pk1[slot] = pk_seeds[l][1];
+                    c_a1[slot] = l_a1[l];
+                    c_a2[slot] = l_hash_a2[l];
+                    c_clo[slot] = (c as u32).swap_bytes() as u64;
+                    c_v0[slot] = node[0];
+                    c_v1[slot] = node[1];
+                }
+            }
+        }
+
+        // Prefix-sweep WOTS+: at step s, chains 0..b_end[s] ALL execute step s in lockstep!
+        for step in 0..15u32 {
+            let active = b_end[step as usize];
+            if active == 0 {
+                continue;
+            }
+            let step_hi = _mm512_set1_epi64(((step.swap_bytes() as u64) << 32) as i64);
+            let n_groups = active.div_ceil(8);
+            for g in 0..n_groups {
+                let off = g * 8;
+                let pk0 = _mm512_loadu_si512(c_pk0.as_ptr().add(off) as *const __m512i);
+                let pk1 = _mm512_loadu_si512(c_pk1.as_ptr().add(off) as *const __m512i);
+                let a1 = _mm512_loadu_si512(c_a1.as_ptr().add(off) as *const __m512i);
+                let a2 = _mm512_loadu_si512(c_a2.as_ptr().add(off) as *const __m512i);
+                let clo = _mm512_loadu_si512(c_clo.as_ptr().add(off) as *const __m512i);
+                let a3 = _mm512_or_si512(clo, step_hi);
+                let v0 = _mm512_loadu_si512(c_v0.as_ptr().add(off) as *const __m512i);
+                let v1 = _mm512_loadu_si512(c_v1.as_ptr().add(off) as *const __m512i);
+                let (o0, o1) = hash_f_8way_perlane_avx512(pk0, pk1, v_a0, a1, a2, a3, v0, v1);
+                let rem = (active - off).min(8);
+                if rem == 8 {
+                    _mm512_storeu_si512(c_v0.as_mut_ptr().add(off) as *mut __m512i, o0);
+                    _mm512_storeu_si512(c_v1.as_mut_ptr().add(off) as *mut __m512i, o1);
+                } else {
+                    let mask = ((1u16 << rem) - 1) as u8;
+                    _mm512_mask_storeu_epi64(c_v0.as_mut_ptr().add(off) as *mut i64, mask, o0);
+                    _mm512_mask_storeu_epi64(c_v1.as_mut_ptr().add(off) as *mut i64, mask, o1);
+                }
+            }
+        }
+        for slot in 0..total_active {
+            ends_arr[c_owner[slot] as usize][c_chain[slot] as usize] = [c_v0[slot], c_v1[slot]];
+        }
+
+        // Lockstep 8-signature T_35
+        let v_la1 = _mm512_loadu_si512(l_a1.as_ptr() as *const __m512i);
+        let v_lpk_a2 = _mm512_loadu_si512(l_pk_a2.as_ptr() as *const __m512i);
+        let mut st = [z; 25];
+        st[0] = v_pk0;
+        st[1] = v_pk1;
+        st[2] = v_a0;
+        st[3] = v_la1;
+        st[4] = v_lpk_a2;
+        st[5] = z;
+        let mut lane = 6usize;
+        let mut col0 = [0u64; 8];
+        let mut col1 = [0u64; 8];
+        for c in 0..35usize {
+            for l in 0..8usize {
+                col0[l] = ends_arr[l][c][0];
+                col1[l] = ends_arr[l][c][1];
+            }
+            st[lane] = _mm512_xor_si512(st[lane], _mm512_loadu_si512(col0.as_ptr() as *const __m512i));
+            lane += 1;
+            if lane == 17 {
+                keccak_f1600_8way_avx512(&mut st);
+                lane = 0;
+            }
+            st[lane] = _mm512_xor_si512(st[lane], _mm512_loadu_si512(col1.as_ptr() as *const __m512i));
+            lane += 1;
+            if lane == 17 {
+                keccak_f1600_8way_avx512(&mut st);
+                lane = 0;
+            }
+        }
+        st[lane] = _mm512_xor_si512(st[lane], _mm512_set1_epi64(0x1F));
+        st[16] = _mm512_xor_si512(st[16], _mm512_set1_epi64(0x8000_0000_0000_0000u64 as i64));
+        keccak_f1600_8way_avx512(&mut st);
+        let mut n0 = st[0];
+        let mut n1 = st[1];
+
+        // Lockstep 8-signature XMSS auth path walk (HP steps)
+        let v_ltree_a2 = _mm512_loadu_si512(l_tree_a2.as_ptr() as *const __m512i);
+        let mut xidx = [0u32; 8];
+        for l in 0..8usize {
+            xidx[l] = layers[l][j].1;
+        }
+        let auth_base = layer_off + 35 * N;
+        for h in 1..=P::HP {
+            let h_sw = (h as u32).swap_bytes() as u64;
+            let off = auth_base + (h - 1) * N;
+            let mut mask: u8 = 0;
+            for l in 0..8usize {
+                let sig = items[l].3;
+                auth_arr[l] = bytes_to_shake_node(sig[off..off + N].try_into().unwrap());
+                if (xidx[l] & 1) == 1 {
+                    mask |= 1u8 << l;
+                }
+                xidx[l] >>= 1;
+                a3_arr[l] = h_sw | ((xidx[l].swap_bytes() as u64) << 32);
+            }
+            let (au0, au1) = load_8_shake(&auth_arr);
+            let l0 = _mm512_mask_blend_epi64(mask, n0, au0);
+            let l1 = _mm512_mask_blend_epi64(mask, n1, au1);
+            let r0 = _mm512_mask_blend_epi64(mask, au0, n0);
+            let r1 = _mm512_mask_blend_epi64(mask, au1, n1);
+            let a3 = _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i);
+            (n0, n1) = hash_h_8way_perlane_avx512(v_pk0, v_pk1, v_a0, v_la1, v_ltree_a2, a3, l0, l1, r0, r1);
+        }
+        cur0 = n0;
+        cur1 = n1;
+    }
+
+    store_8_shake(cur0, cur1, &mut cur_nodes);
+    let mut verdicts = [false; 8];
+    for l in 0..8usize {
+        verdicts[l] = shake_node_to_bytes(cur_nodes[l]) == pk_roots[l];
+    }
+    verdicts
 }

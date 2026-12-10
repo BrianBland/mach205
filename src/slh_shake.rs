@@ -134,7 +134,7 @@ pub fn merkle_reduce_shake_with_auth(
 }
 
 #[inline]
-fn parse_digest_shake_stack<P: Sha2Cat1Params>(
+pub(crate) fn parse_digest_shake_stack<P: Sha2Cat1Params>(
     digest: &[u8],
 ) -> (u64, u32, [u32; 33], [(u64, u32); 22]) {
     let ka_bytes = (P::K * P::A).div_ceil(8);
@@ -482,6 +482,23 @@ impl<P: Sha2Cat1Params> ShakeSigningKey<P> {
             let mut leaves = vec![[0u64; 2]; P::XMSS_LEAVES];
             let mut tbl = [[[0u64; 2]; 16]; LEN];
             let mut leaf = 0usize;
+            #[cfg(target_arch = "x86_64")]
+            while leaf + 8 <= P::XMSS_LEAVES {
+                let cap = if (leaf_j as usize) >= leaf && (leaf_j as usize) < leaf + 8 {
+                    Some(((leaf_j as usize) - leaf, &mut tbl))
+                } else {
+                    None
+                };
+                let res = self.ctx.wots_pkgen_8leaves(
+                    self.sk_seed,
+                    layer,
+                    tree_j,
+                    leaf as u32,
+                    cap,
+                );
+                leaves[leaf..leaf + 8].copy_from_slice(&res);
+                leaf += 8;
+            }
             while leaf + 3 <= P::XMSS_LEAVES {
                 let res = if (leaf_j as usize) >= leaf && (leaf_j as usize) < leaf + 3 {
                     self.ctx.wots_pkgen_3leaves_capture(
@@ -575,6 +592,10 @@ impl<P: Sha2Cat1Params> ShakeSigningKey<P> {
         let wots_tables = SyncUnsafeSlice::new(vec![[[[0u64; 2]; 16]; LEN]; active_layers]);
         let cached_wots_sigs = SyncUnsafeSlice::new(vec![[[0u64; 2]; LEN]; cache_depth.max(1)]);
         let boundary_table = SyncUnsafeSlice::new(vec![[[[0u64; 2]; 16]; LEN]; 1]);
+        #[cfg(target_arch = "x86_64")]
+        let fused_xmss_roots = SyncUnsafeSlice::new(vec![[0u64; 2]; 22]);
+        #[cfg(target_arch = "x86_64")]
+        let fused_xmss_auths = SyncUnsafeSlice::new(vec![[0u64; 2]; 22 * 9]);
 
         let ap = shake_adrs_lanes(0, idx_tree, ADRS_FORS_PRF, idx_leaf, 0, 0);
         let at = shake_adrs_lanes(0, idx_tree, ADRS_FORS_TREE, idx_leaf, 0, 0);
@@ -657,10 +678,43 @@ impl<P: Sha2Cat1Params> ShakeSigningKey<P> {
                             None,
                         )
                     };
-                    unsafe {
-                        let dst = all_xmss_leaves.ptr().add(j * P::XMSS_LEAVES + base_leaf);
-                        for l in 0..8 {
-                            *dst.add(l) = res[l];
+                    if P::XMSS_LEAVES == 8 && P::HP == 3 {
+                        // Fused in-task 8-leaf XMSS reduction for SHAKE-128f: removes 154 serial
+                        // scalar Keccak permutations from the main thread after the barrier!
+                        let a_tree = shake_adrs_lanes(j as u8, tree_j, ADRS_TREE, 0, 0, 0);
+                        let adrs02 = [a_tree[0], a_tree[1], a_tree[2]];
+                        let mut buf = res;
+                        let mut idx = leaf_j as usize;
+                        let mut auth_local = [[0u64; 2]; 3];
+                        auth_local[0] = buf[idx ^ 1];
+                        let h1_0 = self.ctx.hash_h(adrs02, 1, 0, buf[0], buf[1]);
+                        let h1_1 = self.ctx.hash_h(adrs02, 1, 1, buf[2], buf[3]);
+                        let h1_2 = self.ctx.hash_h(adrs02, 1, 2, buf[4], buf[5]);
+                        let h1_3 = self.ctx.hash_h(adrs02, 1, 3, buf[6], buf[7]);
+                        buf[0] = h1_0;
+                        buf[1] = h1_1;
+                        buf[2] = h1_2;
+                        buf[3] = h1_3;
+                        idx >>= 1;
+                        auth_local[1] = buf[idx ^ 1];
+                        let h2_0 = self.ctx.hash_h(adrs02, 2, 0, buf[0], buf[1]);
+                        let h2_1 = self.ctx.hash_h(adrs02, 2, 1, buf[2], buf[3]);
+                        idx >>= 1;
+                        auth_local[2] = if idx == 0 { h2_1 } else { h2_0 };
+                        let root = self.ctx.hash_h(adrs02, 3, 0, h2_0, h2_1);
+                        unsafe {
+                            *fused_xmss_roots.ptr().add(j) = root;
+                            let ap = fused_xmss_auths.ptr().add(j * 3);
+                            *ap = auth_local[0];
+                            *ap.add(1) = auth_local[1];
+                            *ap.add(2) = auth_local[2];
+                        }
+                    } else {
+                        unsafe {
+                            let dst = all_xmss_leaves.ptr().add(j * P::XMSS_LEAVES + base_leaf);
+                            for l in 0..8 {
+                                *dst.add(l) = res[l];
+                            }
                         }
                     }
                     return;
@@ -755,7 +809,20 @@ impl<P: Sha2Cat1Params> ShakeSigningKey<P> {
         let mut xmss_roots = [[0u64; 2]; 22];
         let mut xmss_auths = [[0u64; 2]; 22 * 9];
 
-        if active_layers > 0 {
+        #[cfg(target_arch = "x86_64")]
+        let fused_done = P::XMSS_LEAVES == 8 && P::HP == 3;
+        #[cfg(not(target_arch = "x86_64"))]
+        let fused_done = false;
+
+        if fused_done {
+            #[cfg(target_arch = "x86_64")]
+            {
+                let fr = fused_xmss_roots.into_inner();
+                let fa = fused_xmss_auths.into_inner();
+                xmss_roots[..active_layers].copy_from_slice(&fr[..active_layers]);
+                xmss_auths[..active_layers * 3].copy_from_slice(&fa[..active_layers * 3]);
+            }
+        } else if active_layers > 0 {
             if P::HP <= 4 {
                 for j in 0..active_layers {
                     let (tree_j, leaf_j) = layers[j];
@@ -894,6 +961,26 @@ pub fn verify_shake<P: Sha2Cat1Params>(
     let mut fors_roots = [[0u64; 2]; 33];
     let tree_stride = (1 + P::A) * N;
     let mut t = 0usize;
+    #[cfg(target_arch = "x86_64")]
+    while t + 2 <= P::K {
+        let batch = (P::K - t).min(8);
+        let mut idxs = [0u32; 8];
+        let mut sks = [[0u64; 2]; 8];
+        let mut base_pos = [0usize; 8];
+        for l in 0..8 {
+            let ti = t + l.min(batch - 1);
+            let p_off = pos + (ti - t) * tree_stride;
+            base_pos[l] = p_off;
+            sks[l] = bytes_to_shake_node(sig[p_off..p_off + N].try_into().unwrap());
+            idxs[l] = ((ti as u32) << P::A) + fors_indices[ti];
+        }
+        let nodes = ctx.fors_verify_8trees_fast(adrs_fors, P::A, idxs, sks, sig, base_pos, batch);
+        for l in 0..batch {
+            fors_roots[t + l] = nodes[l];
+        }
+        pos += batch * tree_stride;
+        t += batch;
+    }
     while t < P::K {
         let batch = (P::K - t).min(3);
         if batch >= 2 {
@@ -980,6 +1067,47 @@ pub fn verify_batch_shake<P: Sha2Cat1Params>(
     }
     let mut results = vec![false; n];
     let res_ptr = results.as_mut_ptr() as usize;
+    #[cfg(target_arch = "x86_64")]
+    if n >= 8 && std::is_x86_feature_detected!("avx512f") {
+        let tiles = n / 8;
+        let tail_start = tiles * 8;
+        let tail_n = n - tail_start;
+        pool.run_tasks(tiles + tail_n, &|tid| {
+            if tid < tiles {
+                let base = tid * 8;
+                let slice = &items[base..base + 8];
+                let all_valid_shape = slice
+                    .iter()
+                    .all(|&(_, ctx, _, sig)| sig.len() == P::SIG_LEN && ctx.len() <= 255);
+                if all_valid_shape {
+                    let tile: &[(&[u8; 32], &[u8], &[u8], &[u8]); 8] = slice.try_into().unwrap();
+                    let verdicts = unsafe { crate::keccak::verify_8sigs_avx512::<P>(tile) };
+                    unsafe {
+                        let dst = (res_ptr as *mut bool).add(base);
+                        for l in 0..8 {
+                            *dst.add(l) = verdicts[l];
+                        }
+                    }
+                } else {
+                    for l in 0..8 {
+                        let (pk, ctx, msg, sig) = slice[l];
+                        let ok = verify_shake::<P>(pk, ctx, msg, sig);
+                        unsafe {
+                            *(res_ptr as *mut bool).add(base + l) = ok;
+                        }
+                    }
+                }
+            } else {
+                let i = tail_start + (tid - tiles);
+                let (pk, ctx, msg, sig) = items[i];
+                let ok = verify_shake::<P>(pk, ctx, msg, sig);
+                unsafe {
+                    *(res_ptr as *mut bool).add(i) = ok;
+                }
+            }
+        });
+        return results;
+    }
     pool.run_tasks(n, &|i| {
         let (pk, ctx, msg, sig) = items[i];
         let ok = verify_shake::<P>(pk, ctx, msg, sig);

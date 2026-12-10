@@ -38,8 +38,8 @@ fn main() {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let pool_mt = if cfg!(target_os = "macos") && threads >= 14 {
         FastPool::new_amp(10, 4)
-    } else if threads >= 28 {
-        FastPool::new(threads - 4)
+    } else if cfg!(target_os = "linux") {
+        FastPool::new_pinned(threads)
     } else {
         FastPool::new(threads)
     };

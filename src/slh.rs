@@ -1195,7 +1195,7 @@ fn parse_digest<P: Sha2Cat1Params>(digest: &[u8]) -> (u64, u32, Vec<u32>, Vec<(u
 
 /// Zero-allocation digest parser for `verify`.
 #[inline]
-fn parse_digest_stack<P: Sha2Cat1Params>(
+pub(crate) fn parse_digest_stack<P: Sha2Cat1Params>(
     digest: &[u8],
 ) -> (u64, u32, [u32; 33], [(u64, u32); 22]) {
     let ka_bytes = (P::K * P::A).div_ceil(8);
@@ -1263,6 +1263,26 @@ pub fn verify<P: Sha2Cat1Params>(pk: &[u8; 32], ctx: &[u8], msg: &[u8], sig: &[u
     let mut fors_roots = [[0u32; 4]; 33];
     let tree_stride = (1 + P::A) * N;
     let mut t = 0usize;
+    #[cfg(target_arch = "x86_64")]
+    while t + 4 <= P::K {
+        let batch = (P::K - t).min(16);
+        let mut idxs = [0u32; 16];
+        let mut sks = [[0u32; 4]; 16];
+        let mut base_pos = [0usize; 16];
+        for l in 0..16 {
+            let ti = t + l.min(batch - 1);
+            let p_off = pos + (ti - t) * tree_stride;
+            base_pos[l] = p_off;
+            sks[l] = bytes_to_node(sig[p_off..p_off + N].try_into().unwrap());
+            idxs[l] = ((ti as u32) << P::A) + fors_indices[ti];
+        }
+        let nodes = mid.fors_verify_16trees_fast(m0_fors, P::A, idxs, sks, sig, base_pos, batch);
+        for l in 0..batch {
+            fors_roots[t + l] = nodes[l];
+        }
+        pos += batch * tree_stride;
+        t += batch;
+    }
     while t < P::K {
         let batch = (P::K - t).min(4);
         if batch >= 2 {
@@ -1347,6 +1367,47 @@ pub fn verify_batch<P: Sha2Cat1Params>(
     }
     let mut results = vec![false; n];
     let res_ptr = results.as_mut_ptr() as usize;
+    #[cfg(target_arch = "x86_64")]
+    if n >= pool.num_threads().saturating_mul(16).max(16) && std::is_x86_feature_detected!("avx512f") {
+        let tiles = n / 16;
+        let tail_start = tiles * 16;
+        let tail_n = n - tail_start;
+        pool.run_tasks(tiles + tail_n, &|tid| {
+            if tid < tiles {
+                let base = tid * 16;
+                let slice = &items[base..base + 16];
+                let all_valid_shape = slice
+                    .iter()
+                    .all(|&(_, ctx, _, sig)| sig.len() == P::SIG_LEN && ctx.len() <= 255);
+                if all_valid_shape {
+                    let tile: &[(&[u8; 32], &[u8], &[u8], &[u8]); 16] = slice.try_into().unwrap();
+                    let verdicts = unsafe { crate::sha2::verify_16sigs_avx512::<P>(tile) };
+                    unsafe {
+                        let dst = (res_ptr as *mut bool).add(base);
+                        for l in 0..16 {
+                            *dst.add(l) = verdicts[l];
+                        }
+                    }
+                } else {
+                    for l in 0..16 {
+                        let (pk, ctx, msg, sig) = slice[l];
+                        let ok = verify::<P>(pk, ctx, msg, sig);
+                        unsafe {
+                            *(res_ptr as *mut bool).add(base + l) = ok;
+                        }
+                    }
+                }
+            } else {
+                let i = tail_start + (tid - tiles);
+                let (pk, ctx, msg, sig) = items[i];
+                let ok = verify::<P>(pk, ctx, msg, sig);
+                unsafe {
+                    *(res_ptr as *mut bool).add(i) = ok;
+                }
+            }
+        });
+        return results;
+    }
     pool.run_tasks(n, &|i| {
         let (pk, ctx, msg, sig) = items[i];
         let ok = verify::<P>(pk, ctx, msg, sig);

@@ -57,7 +57,7 @@ Head-to-head on the **exact same 14-thread AMP `FastPool`** (`examples/bench_bat
 
 ---
 
-### 2. AMD Ryzen AI MAX+ 395 — Strix Halo Zen 5 (16c / 32t @ 5.19 GHz, AVX-512 + SHA-NI, 40-CU Radeon 8060S ROCm GPU)
+### 2. AMD Ryzen AI MAX+ 395 — Strix Halo Zen 5 (16c / 32t @ 5.19 GHz, AVX-512 + SHA-NI, 40-CU Radeon 8060S ROCm GPU, `performance` profile)
 
 #### 2a. Single-Signature Latency — `SLH-DSA-SHA2-128s` & `SLH-DSA-SHA2-128f`
 
@@ -65,12 +65,12 @@ Head-to-head on the **exact same 14-thread AMP `FastPool`** (`examples/bench_bat
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `fips205 0.5.0` (`+sha2/asm`) | 193.6 ms | 0.58× | 199.4 µs | 0.65× | 9.65 ms | 0.55× | 556.3 µs | 0.65× |
 | **`slh-dsa 0.2.0` (`+sha2/asm`, ref)** | **111.5 ms** | **1.0×** | **130.6 µs** | **1.0×** | **5.30 ms** | **1.0×** | **361.3 µs** | **1.0×** |
-| **`mach205` CPU 1T (AVX-512)** | **14.57 ms** (`14.33` min) | **7.7×** | **28.0 µs** (`28` min) | **4.7×** | **0.800 ms** (`0.795` min) | **6.6×** | **77.0 µs** (`77` min) | **4.7×** |
-| **`mach205` CPU multi-core (stateless)** | **0.980 ms** (`0.891` min, 32T pinned) | **113.8×** | *(see 2c Batch table)* | — | **77 µs** (`72` min, 16T) | **68.8×** | *(see 2c Batch table)* | — |
-| **`mach205` CPU multi-core (+cache)** | **0.910 ms** (`top`) / **0.824 ms** (`d=2`) | **122.5× / 135.3×** | *(see 2c Batch table)* | — | **67 µs** (`65` min, d=5, 16T) | **79.1×** | *(see 2c Batch table)* | — |
-| **`mach205` ROCm GPU + CPU (stateless)** | **0.562 ms** (`0.419` min, 24T) | **198.4×** | *(CPU faster for 1x)* | — | *(CPU faster for 1x)* | — | *(CPU faster for 1x)* | — |
-| **`mach205` ROCm GPU + CPU (+cached top)** | **0.517 ms** (`0.486` min, 24T) | **215.7×** | — | — | — | — | — | — |
-| **`mach205` ROCm GPU + CPU (+cache d=2)** | **0.442 ms** (`0.339` min, 24T) | **252.3×** | — | — | — | — | — | — |
+| **`mach205` CPU 1T (AVX-512)** | **14.49 ms** (`14.40` min) | **7.7×** | **29.0 µs** (`28` min) | **4.5×** | **0.818 ms** (`0.809` min) | **6.5×** | **77.0 µs** (`77` min) | **4.7×** |
+| **`mach205` CPU multi-core (stateless)** | **0.939 ms** (`0.880` min, 28T pinned) | **118.7×** | *(see 2c Batch table)* | — | **71 µs** (`69` min, 16T) | **74.6×** | *(see 2c Batch table)* | — |
+| **`mach205` CPU multi-core (+cache)** | **0.842 ms** (`top`, 28T) | **132.4×** | *(see 2c Batch table)* | — | **66 µs** (`64` min, d=5, 16T) | **80.3×** | *(see 2c Batch table)* | — |
+| **`mach205` ROCm GPU + CPU (stateless)** | **0.490 ms** (`0.435` min, 24T) | **227.6×** | *(CPU faster for 1x)* | — | *(CPU faster for 1x)* | — | *(CPU faster for 1x)* | — |
+| **`mach205` ROCm GPU + CPU (+cached top)** | **0.440 ms** (`0.413` min, 24T) | **253.4×** | — | — | — | — | — | — |
+| **`mach205` ROCm GPU + CPU (+cache d=2)** | **0.371 ms** (`0.324` min, 24T) | **300.5×** | — | — | — | — | — | — |
 
 #### 2b. Single-Signature Latency — `SLH-DSA-SHAKE-128s` & `SLH-DSA-SHAKE-128f`
 
@@ -78,11 +78,11 @@ Head-to-head on the **exact same 14-thread AMP `FastPool`** (`examples/bench_bat
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `fips205 0.5.0` | 1,037.4 ms | 0.51× | 1,389.8 µs | 0.35× | 50.54 ms | 0.50× | 3,888.4 µs | 0.35× |
 | **`slh-dsa 0.2.0` (ref)** | **524.4 ms** | **1.0×** | **488.8 µs** | **1.0×** | **25.29 ms** | **1.0×** | **1,362.7 µs** | **1.0×** |
-| **`mach205` CPU 1T (AVX-512)** | **47.12 ms** (`47.00` min) | **11.1×** | **85.0 µs** (`84` min) | **5.8×** | **2.34 ms** (`2.29` min) | **10.8×** | **209.0 µs** (`208` min) | **6.5×** |
-| **`mach205` CPU multi-core (stateless)** | **3.305 ms** (`3.196` min, 28T) | **158.7×** | *(see 2c Batch table)* | — | **179 µs** (`171` min, 24T pinned) | **141.3×** | *(see 2c Batch table)* | — |
-| **`mach205` CPU multi-core (+cache)** | **2.935 ms** (`2.819` min, top, 28T) | **178.7×** | *(see 2c Batch table)* | — | **211 µs** (`208` min, d=5, 16T) | **119.9×** | *(see 2c Batch table)* | — |
-| **`mach205` ROCm GPU + CPU (stateless)** | **1.870 ms** (`1.534` min, 24T) | **280.4×** | *(CPU faster for 1x)* | — | **180 µs** (`164` min, 16T) | **140.5×** | *(CPU faster for 1x)* | — |
-| **`mach205` ROCm GPU + CPU (+cached)** | **1.622 ms** (`top`) / **1.435 ms** (`d=2`, `1.020` min) | **323.3× / 365.4×** | — | — | — | — | — | — |
+| **`mach205` CPU 1T (AVX-512)** | **46.96 ms** (`46.82` min) | **11.2×** | **85.0 µs** (`84` min) | **5.8×** | **2.31 ms** (`2.30` min) | **10.9×** | **211.0 µs** (`210` min) | **6.5×** |
+| **`mach205` CPU multi-core (stateless)** | **3.148 ms** (`3.054` min, 28T) | **166.6×** | *(see 2c Batch table)* | — | **179 µs** (`171` min, 24T pinned) | **141.3×** | *(see 2c Batch table)* | — |
+| **`mach205` CPU multi-core (+cache)** | **2.734 ms** (`2.702` min, top, 28T) | **191.8×** | *(see 2c Batch table)* | — | **211 µs** (`207` min, d=5, 16T) | **119.9×** | *(see 2c Batch table)* | — |
+| **`mach205` ROCm GPU + CPU (stateless)** | **1.537 ms** (`1.356` min, 24T) | **341.2×** | *(CPU faster for 1x)* | — | **180 µs** (`164` min, 16T) | **140.5×** | *(CPU faster for 1x)* | — |
+| **`mach205` ROCm GPU + CPU (+cached)** | **1.344 ms** (`top`) / **1.166 ms** (`d=2`, `0.905` min) | **390.2× / 449.7×** | — | — | — | — | — | — |
 
 #### 2c. Batch Signing & Distinct-Key Batch Verification (`mach205` vs. Multi-Threaded `slh-dsa 0.2.0`)
 
@@ -90,10 +90,10 @@ Head-to-head on the **exact same pinned `FastPool`** (`examples/bench_batch.rs`)
 
 | Variant | `slh-dsa` 32T BatchSign | `mach205` GPU BatchSign (stateless) | **MT Sign Speedup** | `slh-dsa` 32T BatchVerify | `mach205` 32T CPU `verify_batch` | `mach205` `RocmVerifyEngine` (GPU+CPU) | **MT Verify Speedup** |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **`SHA2-128s`** | 8.68 ms/sig (`115`/s) | **0.480 ms/sig** (`2,085`/s, min `0.467 ms`) | **18.1×** | 5.02 µs/sig (`199.2k`/s) | 1.10 µs/sig (`912.4k`/s, **4.6×**) | **0.78 µs/sig** (**`1,285.4k`/s**, min `0.66 µs`) | **6.5×** |
-| **`SHA2-128f`** | 251.5 µs/sig (`3,976`/s) | **40.0 µs/sig** (`25,000`/s, min `37 µs`) | **6.3×** | 15.03 µs/sig (`66.5k`/s) | 3.44 µs/sig (`290.5k`/s, **4.4×**) | **2.71 µs/sig** (**`369.3k`/s**, min `2.58 µs`) | **5.6×** |
-| **`SHAKE-128s`** | 36.96 ms/sig (`27`/s) | **1.610 ms/sig** (`621`/s, min `1.482 ms`) | **23.0×** | 45.31 µs/sig (`22.1k`/s) | 2.97 µs/sig (`336.4k`/s, **15.3×**) | **2.18 µs/sig** (**`457.7k`/s**, min `2.01 µs`) | **20.7×** |
-| **`SHAKE-128f`** | 1.637 ms/sig (`611`/s) | **120.0 µs/sig** (`8,333`/s, min `102 µs`) | **13.6×** | 131.57 µs/sig (`7.6k`/s) | 9.47 µs/sig (`105.6k`/s, **13.9×**) | **6.84 µs/sig** (**`146.1k`/s**, min `6.59 µs`) | **19.2×** |
+| **`SHA2-128s`** | 8.68 ms/sig (`115`/s) | **0.408 ms/sig** (`2,450`/s, min `0.402 ms`) | **21.3×** | 4.87 µs/sig (`205.4k`/s) | 0.96 µs/sig (**`1,043.6k`/s**, **5.1×**) | **0.78 µs/sig** (**`1,285.4k`/s**, min `0.59 µs`) | **6.2×** |
+| **`SHA2-128f`** | 251.5 µs/sig (`3,976`/s) | **40.0 µs/sig** (`25,000`/s, min `37 µs`) | **6.3×** | 14.34 µs/sig (`69.7k`/s) | 2.83 µs/sig (**`353.1k`/s**, **5.1×**) | **2.71 µs/sig** (**`369.3k`/s**, min `2.58 µs`) | **5.3×** |
+| **`SHAKE-128s`** | 36.96 ms/sig (`27`/s) | **1.321 ms/sig** (`757`/s, min `1.300 ms`) | **28.0×** | 29.15 µs/sig (`34.3k`/s) | 2.78 µs/sig (`359.7k`/s, **10.5×**) | **1.82 µs/sig** (**`549.6k`/s**, min `1.77 µs`) | **16.0×** |
+| **`SHAKE-128f`** | 1.637 ms/sig (`611`/s) | **120.0 µs/sig** (`8,333`/s, min `102 µs`) | **13.6×** | 84.93 µs/sig (`11.8k`/s) | 8.05 µs/sig (`124.3k`/s, **10.5×**) | **5.90 µs/sig** (**`169.4k`/s**, min `5.40 µs`) | **14.4×** |
 
 ---
 

@@ -46,7 +46,7 @@ struct ShakeGpuParams {
     u32x2 pk_seed_bi[2];    // Pre-interleaved wave-uniform PK.seed
     u32x2 sk_seed_bi[2];    // Pre-interleaved wave-uniform SK.seed
     uint gpu_total_leaves;  // Total WOTS+ leaves per sig on GPU (supports fractional layer split!)
-    uint _pad;
+    uint split_half_merkle; // 1 => extra block `active_layers` reduces lower half (xmss_leaves/2) of split layer
 };
 
 __device__ __forceinline__ uint bswap32(uint v) {
@@ -524,14 +524,16 @@ extern "C" __global__ void shake_xmss_merkle_tg(
     uint tg_size = blockDim.x;
 
     uint active_layers = params_arr[0].active_layers;
-    uint bi = tgid / active_layers;
-    uint layer = tgid - bi * active_layers;
+    uint split_half = params_arr[0].split_half_merkle;
+    uint bi = split_half ? 0u : (tgid / active_layers);
+    uint layer = split_half ? tgid : (tgid - bi * active_layers);
     const ShakeGpuParams& p = params_arr[bi];
 
-    uint n_leaves = p.xmss_leaves;
+    bool is_half_block = (split_half != 0u) && (layer == active_layers);
+    uint n_leaves = is_half_block ? (p.xmss_leaves >> 1u) : p.xmss_leaves;
     uint hp = p.hp;
     uint per_sig_leaves = params_arr[0].gpu_total_leaves;
-    uint leaf_base = bi * per_sig_leaves + layer * n_leaves;
+    uint leaf_base = bi * per_sig_leaves + layer * p.xmss_leaves;
 
     __shared__ u64x2 nodes[512];
     for (uint i = tid; i < n_leaves; i += tg_size) {
@@ -542,7 +544,7 @@ extern "C" __global__ void shake_xmss_merkle_tg(
     ulong ad0 = ulong(layer) << 24;
     ulong ad1 = bswap64(p.layer_trees[layer]);
     ulong ad2 = make_adrs2(2u, 0u);
-    uint target = p.layer_leaves[layer];
+    uint target = is_half_block ? (p.layer_leaves[layer] & (n_leaves - 1u)) : p.layer_leaves[layer];
     uint width = n_leaves;
     uint auth_base = (bi * active_layers + layer) * hp;
 

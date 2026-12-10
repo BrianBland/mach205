@@ -1147,6 +1147,238 @@ impl ShakeContext {
         }
     }
 
+    /// Zero-allocation in-place 8-way AVX-512 Merkle reduction for a subtree starting at `base_idx`.
+    pub fn xmss_merkle_subtree_inplace(
+        &self,
+        adrs02: [u64; 3],
+        height: usize,
+        base_idx: u32,
+        target_local: Option<usize>,
+        leaves: &mut [ShakeNode],
+        auth_out: &mut [ShakeNode],
+    ) -> ShakeNode {
+        if std::is_x86_feature_detected!("avx512f") {
+            unsafe {
+                self.xmss_merkle_subtree_inplace_avx512(adrs02, height, base_idx, target_local, leaves, auth_out)
+            }
+        } else {
+            let mut width = leaves.len();
+            let mut idx_opt = target_local;
+            let mut level_base = base_idx;
+            for (h_idx, auth_slot) in auth_out.iter_mut().enumerate().take(height) {
+                if let Some(ref mut idx) = idx_opt {
+                    *auth_slot = leaves[*idx ^ 1];
+                    *idx >>= 1;
+                }
+                let next_len = width >> 1;
+                level_base >>= 1;
+                let h = (h_idx + 1) as u32;
+                for p in 0..next_len {
+                    leaves[p] = self.hash_h(adrs02, h, level_base + p as u32, leaves[2 * p], leaves[2 * p + 1]);
+                }
+                width = next_len;
+            }
+            leaves[0]
+        }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    unsafe fn xmss_merkle_subtree_inplace_avx512(
+        &self,
+        adrs02: [u64; 3],
+        height: usize,
+        base_idx: u32,
+        target_local: Option<usize>,
+        leaves: &mut [ShakeNode],
+        auth_out: &mut [ShakeNode],
+    ) -> ShakeNode {
+        unsafe {
+            let mut width = leaves.len();
+            let mut idx_opt = target_local;
+            let mut level_base = base_idx;
+            let mut lefts = [[0u64; 2]; 8];
+            let mut rights = [[0u64; 2]; 8];
+            let mut a3_arr = [0u64; 8];
+            let mut tmp8 = [[0u64; 2]; 8];
+            for (h_idx, auth_slot) in auth_out.iter_mut().enumerate().take(height) {
+                if let Some(ref mut idx) = idx_opt {
+                    *auth_slot = leaves[*idx ^ 1];
+                    *idx >>= 1;
+                }
+                let next_len = width >> 1;
+                level_base >>= 1;
+                let h = (h_idx + 1) as u32;
+                let h_sw = h.swap_bytes() as u64;
+                if next_len >= 8 {
+                    let mut p = 0usize;
+                    while p < next_len {
+                        for l in 0..8 {
+                            a3_arr[l] = h_sw | (((level_base + (p + l) as u32).swap_bytes() as u64) << 32);
+                            lefts[l] = leaves[2 * (p + l)];
+                            rights[l] = leaves[2 * (p + l) + 1];
+                        }
+                        let (lv0, lv1) = load_8_shake(&lefts);
+                        let (rv0, rv1) = load_8_shake(&rights);
+                        let (o0, o1) = hash_h_8way_avx512(
+                            self.pk_seed,
+                            adrs02,
+                            _mm512_loadu_si512(a3_arr.as_ptr() as *const __m512i),
+                            lv0,
+                            lv1,
+                            rv0,
+                            rv1,
+                        );
+                        store_8_shake(o0, o1, &mut tmp8);
+                        leaves[p..p + 8].copy_from_slice(&tmp8);
+                        p += 8;
+                    }
+                } else {
+                    for p in 0..next_len {
+                        leaves[p] = self.hash_h(adrs02, h, level_base + p as u32, leaves[2 * p], leaves[2 * p + 1]);
+                    }
+                }
+                width = next_len;
+            }
+            leaves[0]
+        }
+    }
+
+    /// 8-way AVX-512 merge of top 3 FORS levels (14 trees x 8 height-9 subroots -> 14 roots + auths[9..12]).
+    pub fn fors_merge_top3_14(
+        &self,
+        adrs_tree: [u64; 3],
+        fors_indices: &[u32],
+        subroots: &[ShakeNode; 14 * 8],
+        auths_out: &mut [ShakeNode],
+        roots_out: &mut [ShakeNode],
+    ) {
+        if std::is_x86_feature_detected!("avx512f") {
+            unsafe { self.fors_merge_top3_14_avx512(adrs_tree, fors_indices, subroots, auths_out, roots_out) };
+            return;
+        }
+        for t in 0..14usize {
+            let mut nodes = [[0u64; 2]; 8];
+            nodes.copy_from_slice(&subroots[t * 8..t * 8 + 8]);
+            let mut idx = (fors_indices[t] >> 9) as usize;
+            let mut level_base = (t as u32) << 3;
+            let mut width = 8usize;
+            for h in 10..=12usize {
+                auths_out[t * 12 + (h - 1)] = nodes[idx ^ 1];
+                let next_len = width >> 1;
+                level_base >>= 1;
+                for p in 0..next_len {
+                    nodes[p] = self.hash_h(adrs_tree, h as u32, level_base + p as u32, nodes[2 * p], nodes[2 * p + 1]);
+                }
+                width = next_len;
+                idx >>= 1;
+            }
+            roots_out[t] = nodes[0];
+        }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    unsafe fn fors_merge_top3_14_avx512(
+        &self,
+        adrs_tree: [u64; 3],
+        fors_indices: &[u32],
+        subroots: &[ShakeNode; 14 * 8],
+        auths_out: &mut [ShakeNode],
+        roots_out: &mut [ShakeNode],
+    ) {
+        unsafe {
+            let mut l10 = [[0u64; 2]; 14 * 4];
+            let mut l11 = [[0u64; 2]; 14 * 2];
+            let mut lefts = [[0u64; 2]; 8];
+            let mut rights = [[0u64; 2]; 8];
+            let mut a3 = [0u64; 8];
+            let mut tmp8 = [[0u64; 2]; 8];
+
+            for t in 0..14usize {
+                let idx = (fors_indices[t] >> 9) as usize;
+                auths_out[t * 12 + 9] = subroots[t * 8 + (idx ^ 1)];
+            }
+            // Height 10: 56 nodes = 7 full 8-way AVX-512 calls!
+            let h10_sw = 10u32.swap_bytes() as u64;
+            for blk in 0..7usize {
+                for l in 0..8usize {
+                    let g = blk * 8 + l;
+                    a3[l] = h10_sw | (((g as u32).swap_bytes() as u64) << 32);
+                    lefts[l] = subroots[2 * g];
+                    rights[l] = subroots[2 * g + 1];
+                }
+                let (lv0, lv1) = load_8_shake(&lefts);
+                let (rv0, rv1) = load_8_shake(&rights);
+                let (o0, o1) = hash_h_8way_avx512(
+                    self.pk_seed,
+                    adrs_tree,
+                    _mm512_loadu_si512(a3.as_ptr() as *const __m512i),
+                    lv0,
+                    lv1,
+                    rv0,
+                    rv1,
+                );
+                store_8_shake(o0, o1, &mut tmp8);
+                l10[blk * 8..blk * 8 + 8].copy_from_slice(&tmp8);
+            }
+            for t in 0..14usize {
+                let idx = (fors_indices[t] >> 10) as usize;
+                auths_out[t * 12 + 10] = l10[t * 4 + (idx ^ 1)];
+            }
+            // Height 11: 28 nodes = 4 AVX-512 calls!
+            let h11_sw = 11u32.swap_bytes() as u64;
+            for blk in 0..4usize {
+                for l in 0..8usize {
+                    let g = (blk * 8 + l).min(27);
+                    a3[l] = h11_sw | (((g as u32).swap_bytes() as u64) << 32);
+                    lefts[l] = l10[2 * g];
+                    rights[l] = l10[2 * g + 1];
+                }
+                let (lv0, lv1) = load_8_shake(&lefts);
+                let (rv0, rv1) = load_8_shake(&rights);
+                let (o0, o1) = hash_h_8way_avx512(
+                    self.pk_seed,
+                    adrs_tree,
+                    _mm512_loadu_si512(a3.as_ptr() as *const __m512i),
+                    lv0,
+                    lv1,
+                    rv0,
+                    rv1,
+                );
+                store_8_shake(o0, o1, &mut tmp8);
+                let take = (28 - blk * 8).min(8);
+                l11[blk * 8..blk * 8 + take].copy_from_slice(&tmp8[..take]);
+            }
+            for t in 0..14usize {
+                let idx = (fors_indices[t] >> 11) as usize;
+                auths_out[t * 12 + 11] = l11[t * 2 + (idx ^ 1)];
+            }
+            // Height 12: 14 roots = 2 AVX-512 calls!
+            let h12_sw = 12u32.swap_bytes() as u64;
+            for blk in 0..2usize {
+                for l in 0..8usize {
+                    let g = (blk * 8 + l).min(13);
+                    a3[l] = h12_sw | (((g as u32).swap_bytes() as u64) << 32);
+                    lefts[l] = l11[2 * g];
+                    rights[l] = l11[2 * g + 1];
+                }
+                let (lv0, lv1) = load_8_shake(&lefts);
+                let (rv0, rv1) = load_8_shake(&rights);
+                let (o0, o1) = hash_h_8way_avx512(
+                    self.pk_seed,
+                    adrs_tree,
+                    _mm512_loadu_si512(a3.as_ptr() as *const __m512i),
+                    lv0,
+                    lv1,
+                    rv0,
+                    rv1,
+                );
+                store_8_shake(o0, o1, &mut tmp8);
+                let take = (14 - blk * 8).min(8);
+                roots_out[blk * 8..blk * 8 + take].copy_from_slice(&tmp8[..take]);
+            }
+        }
+    }
+
     /// 8-way AVX-512 FORS path verifier walking up to 8 independent FORS trees simultaneously.
     #[allow(clippy::too_many_arguments)]
     pub fn fors_verify_8trees_fast(

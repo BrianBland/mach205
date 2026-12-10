@@ -1464,6 +1464,64 @@
             leaves[0]
         }
 
+        /// Zero-allocation in-place Merkle reduction for a subtree starting at `base_idx`.
+        pub fn xmss_merkle_subtree_inplace(
+            &self,
+            adrs02: [u64; 3],
+            height: usize,
+            base_idx: u32,
+            target_local: Option<usize>,
+            leaves: &mut [ShakeNode],
+            auth_out: &mut [ShakeNode],
+        ) -> ShakeNode {
+            let mut width = leaves.len();
+            let mut idx_opt = target_local;
+            let mut level_base = base_idx;
+            for (h_idx, auth_slot) in auth_out.iter_mut().enumerate().take(height) {
+                if let Some(ref mut idx) = idx_opt {
+                    *auth_slot = leaves[*idx ^ 1];
+                    *idx >>= 1;
+                }
+                let next_len = width >> 1;
+                level_base >>= 1;
+                let h = (h_idx + 1) as u32;
+                for p in 0..next_len {
+                    leaves[p] = self.hash_h(adrs02, h, level_base + p as u32, leaves[2 * p], leaves[2 * p + 1]);
+                }
+                width = next_len;
+            }
+            leaves[0]
+        }
+
+        /// Merge top 3 FORS levels (14 trees x 8 height-9 subroots).
+        pub fn fors_merge_top3_14(
+            &self,
+            adrs_tree: [u64; 3],
+            fors_indices: &[u32],
+            subroots: &[ShakeNode; 14 * 8],
+            auths_out: &mut [ShakeNode],
+            roots_out: &mut [ShakeNode],
+        ) {
+            for t in 0..14usize {
+                let mut nodes = [[0u64; 2]; 8];
+                nodes.copy_from_slice(&subroots[t * 8..t * 8 + 8]);
+                let mut idx = (fors_indices[t] >> 9) as usize;
+                let mut level_base = (t as u32) << 3;
+                let mut width = 8usize;
+                for h in 10..=12usize {
+                    auths_out[t * 12 + (h - 1)] = nodes[idx ^ 1];
+                    let next_len = width >> 1;
+                    level_base >>= 1;
+                    for p in 0..next_len {
+                        nodes[p] = self.hash_h(adrs_tree, h as u32, level_base + p as u32, nodes[2 * p], nodes[2 * p + 1]);
+                    }
+                    width = next_len;
+                    idx >>= 1;
+                }
+                roots_out[t] = nodes[0];
+            }
+        }
+
         #[target_feature(enable = "sha3")]
         unsafe fn fors_tree_stack_sha3(
             &self,

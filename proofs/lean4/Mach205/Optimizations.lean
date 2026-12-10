@@ -142,4 +142,11 @@ theorem hetero_layer_split_equiv
   intro j _
   split <;> rfl
 
+/-- Theorem 28: Splitting a batch verification array across GPU (`0..split`) and CPU (`split..n`)
+    returns the exact same per-index verdict list as evaluating every item sequentially. -/
+theorem verify_batch_split_equiv
+    {Item : Type} (verifyFn : Item → Bool) (items : List Item) (split : Nat) :
+    (items.take split).map verifyFn ++ (items.drop split).map verifyFn = items.map verifyFn := by
+  rw [← List.map_append, List.take_append_drop]
+
 end Mach205.Optimizations

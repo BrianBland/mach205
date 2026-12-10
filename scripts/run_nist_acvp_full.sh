@@ -63,6 +63,6 @@ PY
 
 FEAT_ARGS=()
 if [ "$(uname -s)" = "Darwin" ]; then
-    FEAT_ARGS=(--features "sha2-asm metal-gpu")
+    FEAT_ARGS=(--features "metal-gpu")
 fi
 cargo run --release "${FEAT_ARGS[@]}" --example verify_nist_acvp_full -- "$DIR/flat_vectors.tsv"

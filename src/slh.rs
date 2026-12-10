@@ -6,7 +6,6 @@
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
-use sha2::{Digest, Sha256};
 
 use crate::params::*;
 use crate::pool::FastPool;
@@ -28,56 +27,7 @@ impl<T> SyncUnsafeSlice<T> {
     }
 }
 
-/// Computes `PRF_msg(SK.prf, opt_rand, M') = Trunc_n(HMAC-SHA256(SK.prf, opt_rand || M'))`.
-pub fn prf_msg(sk_prf: &[u8; N], opt_rand: &[u8; N], ctx: &[u8], msg: &[u8]) -> [u8; N] {
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..N {
-        ipad[i] ^= sk_prf[i];
-        opad[i] ^= sk_prf[i];
-    }
-    let mut h = Sha256::new();
-    h.update(&ipad); h.update(opt_rand); h.update([0u8, ctx.len() as u8]); h.update(ctx); h.update(msg);
-    let inner = h.finalize();
-    let mut h2 = Sha256::new();
-    h2.update(&opad); h2.update(&inner);
-    let outer = h2.finalize();
-    let mut out = [0u8; N];
-    out.copy_from_slice(&outer[..N]);
-    out
-}
-
-/// Computes `H_msg(R, PK.seed, PK.root, M') = MGF1-SHA256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M'), m)`.
-pub fn h_msg<const M: usize>(
-    r: &[u8; N],
-    pk_seed: &[u8; N],
-    pk_root: &[u8; N],
-    ctx: &[u8],
-    msg: &[u8],
-) -> [u8; M] {
-    let mut h = Sha256::new();
-    h.update(r); h.update(pk_seed); h.update(pk_root); h.update([0u8, ctx.len() as u8]); h.update(ctx); h.update(msg);
-    let inner = h.finalize();
-    let mut mgf_seed = [0u8; 64];
-    mgf_seed[..16].copy_from_slice(r);
-    mgf_seed[16..32].copy_from_slice(pk_seed);
-    mgf_seed[32..64].copy_from_slice(&inner);
-
-    let mut out = [0u8; M];
-    let mut written = 0usize;
-    let mut counter = 0u32;
-    while written < M {
-        let ctr = counter.to_be_bytes();
-        let mut h2 = Sha256::new();
-        h2.update(&mgf_seed); h2.update(&ctr);
-        let block = h2.finalize();
-        let take = (M - written).min(32);
-        out[written..written + take].copy_from_slice(&block[..take]);
-        written += take;
-        counter += 1;
-    }
-    out
-}
+pub use crate::sha2::{h_msg, prf_msg};
 
 /// FIPS 205 Algorithm 4: `base_2^b(X, b, out_len)`.
 pub fn base_2b(bytes: &[u8], b: usize, out: &mut [u32]) {
@@ -1386,7 +1336,7 @@ pub fn verify<P: Sha2Cat1Params>(pk: &[u8; 32], ctx: &[u8], msg: &[u8], sig: &[u
 }
 
 /// Parallel batch verification of independent FIPS 205 `SLH-DSA-SHA2` signatures using `FastPool`.
-/// Ideal for blockchain block verification (each item is `(pk, ctx, msg, sig)`).
+/// Each item is `(pk, ctx, msg, sig)`; returns one verdict per item in input order.
 pub fn verify_batch<P: Sha2Cat1Params>(
     pool: &FastPool,
     items: &[(&[u8; 32], &[u8], &[u8], &[u8])],

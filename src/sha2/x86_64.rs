@@ -608,11 +608,7 @@ fn compress_block_scalar(state: &mut [u32; 8], words: &[u32; 16]) {
     {
         unsafe { sha256_compress_shani(state, words) };
     } else {
-        let mut block = [0u8; 64];
-        for i in 0..16 {
-            block[i * 4..i * 4 + 4].copy_from_slice(&words[i].to_be_bytes());
-        }
-        sha2::compress256(state, &[block.into()]);
+    super::portable::compress_block_portable(state, &words);
     }
 }
 

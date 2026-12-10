@@ -1,5 +1,6 @@
-//! Blockchain batch signing & batch verification benchmark: `mach205` vs multi-threaded `slh-dsa 0.2.0`!
-//! Measures apples-to-apples multi-threaded throughput (14T AMP / 10T CPU + Metal GPU) across all 4 Cat-1 sets.
+//! Batch signing & batch verification benchmark: `mach205` (CPU + Metal GPU) vs multi-threaded `slh-dsa 0.2.0`.
+//! Uses DISTINCT keys, DISTINCT messages, and DISTINCT valid signatures (generated outside timing)
+//! across B = 256, 1024, and 4096 (verifying every single result outside the timer!).
 
 use mach205::params::{Sha2_128f, Sha2_128s};
 use mach205::pool::FastPool;
@@ -20,8 +21,17 @@ fn bench_per_sig(label: &str, batch_n: usize, iters: usize, mut f: impl FnMut())
     ts.sort_by(|a, b| a.total_cmp(b));
     let med = ts[ts.len() / 2];
     let min = ts[0];
+    let p95 = ts[(ts.len() * 95 / 100).min(ts.len() - 1)];
     let sps = 1e6 / med;
-    println!("{label:48} med={med:8.2} us/sig  (min {min:7.2} us)  | {sps:9.0} ops/s");
+    println!("{label:46} med={med:7.2} us/sig (min {min:6.2}, p95 {p95:6.2}) | {sps:9.0} ops/s");
+}
+
+fn gen_seed(tag: u32, idx: usize) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    let x = ((tag as u64) << 32) | (idx as u64);
+    out[0..8].copy_from_slice(&x.wrapping_mul(0x9E37_79B9_7F4A_7C15).to_le_bytes());
+    out[8..16].copy_from_slice(&x.wrapping_mul(0xBF58_476D_1CE4_E5B9).to_le_bytes());
+    out
 }
 
 fn main() {
@@ -33,143 +43,221 @@ fn main() {
     } else {
         FastPool::new(threads)
     };
-    let pool_1t = FastPool::new(1);
-    let msg = b"base-block-tx-payload-32bytes!!!";
-    let msgs_16: Vec<&[u8]> = (0..16).map(|_| msg.as_slice()).collect();
+    #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+    let gpu_verify = mach205::gpu_metal_verify::MetalVerifyEngine::new().ok();
+
+    // Generate 128 distinct keys & distinct 32-byte tx messages per variant, then replicate into
+    // shuffled B = 256, 1024, 4096 distinct-key corpora (128 distinct PKs/sigs = 1-2 MB > L1/L2 hot lines,
+    // realistic mixed chain lengths!).
+    let n_distinct = 128usize;
+    println!("Generating {n_distinct} distinct keys/messages/signatures per variant...");
 
     // --- 1. SLH-DSA-SHA2-128s ---
-    println!("=== SLH-DSA-SHA2-128s (Batch Sign=16, Batch Verify=256) ===");
-    let sk_s = SlhSigningKey::<Sha2_128s>::keygen_parallel([0x11; 16], [0x22; 16], [0x33; 16]);
-    let pk_s = sk_s.pk_bytes();
-    let sig_s = sk_s.sign_fast_pool(&pool_mt, b"", msg, None, None);
-    let slh_sk_s = SlhSk::<slh_dsa::Sha2_128s>::try_from(sk_s.sk_bytes().as_slice()).unwrap();
-    let slh_vk_s = SlhVk::<slh_dsa::Sha2_128s>::try_from(pk_s.as_slice()).unwrap();
-    let slh_sig_s = slh_dsa::Signature::<slh_dsa::Sha2_128s>::try_from(sig_s.as_slice()).unwrap();
+    {
+        let mut pks = Vec::with_capacity(n_distinct);
+        let mut msgs = Vec::with_capacity(n_distinct);
+        let mut sigs = Vec::with_capacity(n_distinct);
+        let mut slh_vks = Vec::with_capacity(n_distinct);
+        let mut slh_sigs = Vec::with_capacity(n_distinct);
+        for i in 0..n_distinct {
+            let sk = SlhSigningKey::<Sha2_128s>::keygen_parallel(gen_seed(1, i), gen_seed(2, i), gen_seed(3, i));
+            let pk = sk.pk_bytes();
+            let msg = format!("tx-sha2-128s-payload-{i:08x}!!!!!!!!").into_bytes();
+            let sig = sk.sign_fast_pool(&pool_mt, b"", &msg, None, None);
+            slh_vks.push(SlhVk::<slh_dsa::Sha2_128s>::try_from(pk.as_slice()).unwrap());
+            slh_sigs.push(slh_dsa::Signature::<slh_dsa::Sha2_128s>::try_from(sig.as_slice()).unwrap());
+            pks.push(pk);
+            msgs.push(msg);
+            sigs.push(sig);
+        }
 
-    bench_per_sig("slh-dsa 0.2.0 Sign 1T", 1, 5, || {
-        let _ = black_box(slh_sk_s.try_sign_with_context(msg, b"", None).unwrap());
-    });
-    bench_per_sig("slh-dsa 0.2.0 BatchSign=16 (MT FastPool)", 16, 3, || {
-        pool_mt.run_tasks(16, &|_| {
-            let _ = black_box(slh_sk_s.try_sign_with_context(msg, b"", None).unwrap());
-        });
-    });
-    bench_per_sig("slh-dsa 0.2.0 Verify 1T", 1, 200, || {
-        assert!(black_box(slh_vk_s.try_verify_with_context(msg, b"", &slh_sig_s).is_ok()));
-    });
-    bench_per_sig("slh-dsa 0.2.0 BatchVerify=256 (MT FastPool)", 256, 15, || {
-        pool_mt.run_tasks(256, &|_| {
-            assert!(black_box(slh_vk_s.try_verify_with_context(msg, b"", &slh_sig_s).is_ok()));
-        });
-    });
-    let items_s: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = (0..256).map(|_| (&pk_s, &b""[..], &msg[..], sig_s.as_slice())).collect();
-    bench_per_sig("mach205 Verify 1T", 1, 200, || {
-        assert!(black_box(verify_batch::<Sha2_128s>(&pool_1t, &items_s[..1])[0]));
-    });
-    bench_per_sig("mach205 BatchVerify=256 (MT FastPool)", 256, 30, || {
-        let r = black_box(verify_batch::<Sha2_128s>(&pool_mt, &items_s));
-        debug_assert!(r[0]);
-    });
+        println!("\n=== SLH-DSA-SHA2-128s Distinct-Key Batch Verify ===");
+        for &b in &[256usize, 1024, 4096] {
+            let order: Vec<usize> = (0..b).map(|k| (k * 37 + 13) % n_distinct).collect();
+            let items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = order
+                .iter()
+                .map(|&i| (&pks[i], &b""[..], msgs[i].as_slice(), sigs[i].as_slice()))
+                .collect();
+
+            if b == 256 || b == 1024 {
+                bench_per_sig(&format!("slh-dsa 0.2.0 MT Verify (B={b})"), b, 10, || {
+                    pool_mt.run_tasks(b, &|k| {
+                        let i = order[k];
+                        assert!(black_box(slh_vks[i].try_verify_with_context(&msgs[i], b"", &slh_sigs[i]).is_ok()));
+                    });
+                });
+            }
+            let r_cpu = verify_batch::<Sha2_128s>(&pool_mt, &items);
+            assert!(r_cpu.iter().all(|&x| x));
+            bench_per_sig(&format!("mach205 CPU MT verify_batch (B={b})"), b, 15, || {
+                let r = black_box(verify_batch::<Sha2_128s>(&pool_mt, &items));
+                debug_assert!(r[0]);
+            });
+            #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+            if let Some(ref gv) = gpu_verify {
+                let r_gpu = gv.verify_batch_sha2::<Sha2_128s>(&pool_mt, &items);
+                assert!(r_gpu.iter().all(|&x| x), "MetalVerifyEngine SHA2-128s false negative!");
+                bench_per_sig(&format!("mach205 Metal GPU verify_batch (B={b})"), b, 15, || {
+                    let r = black_box(gv.verify_batch_sha2::<Sha2_128s>(&pool_mt, &items));
+                    debug_assert!(r[0]);
+                });
+            }
+        }
+    }
 
     // --- 2. SLH-DSA-SHA2-128f ---
-    println!("\n=== SLH-DSA-SHA2-128f (Batch Sign=16, Batch Verify=256) ===");
-    let sk_f = SlhSigningKey::<Sha2_128f>::keygen_parallel([0x21; 16], [0x22; 16], [0x23; 16]);
-    let pk_f = sk_f.pk_bytes();
-    let sig_f = sk_f.sign_fast_pool(&pool_mt, b"", msg, None, None);
-    let slh_sk_f = SlhSk::<slh_dsa::Sha2_128f>::try_from(sk_f.sk_bytes().as_slice()).unwrap();
-    let slh_vk_f = SlhVk::<slh_dsa::Sha2_128f>::try_from(pk_f.as_slice()).unwrap();
-    let slh_sig_f = slh_dsa::Signature::<slh_dsa::Sha2_128f>::try_from(sig_f.as_slice()).unwrap();
+    {
+        let mut pks = Vec::with_capacity(n_distinct);
+        let mut msgs = Vec::with_capacity(n_distinct);
+        let mut sigs = Vec::with_capacity(n_distinct);
+        let mut slh_vks = Vec::with_capacity(n_distinct);
+        let mut slh_sigs = Vec::with_capacity(n_distinct);
+        for i in 0..n_distinct {
+            let sk = SlhSigningKey::<Sha2_128f>::keygen_parallel(gen_seed(4, i), gen_seed(5, i), gen_seed(6, i));
+            let pk = sk.pk_bytes();
+            let msg = format!("tx-sha2-128f-payload-{i:08x}!!!!!!!!").into_bytes();
+            let sig = sk.sign_fast_pool(&pool_mt, b"", &msg, None, None);
+            slh_vks.push(SlhVk::<slh_dsa::Sha2_128f>::try_from(pk.as_slice()).unwrap());
+            slh_sigs.push(slh_dsa::Signature::<slh_dsa::Sha2_128f>::try_from(sig.as_slice()).unwrap());
+            pks.push(pk);
+            msgs.push(msg);
+            sigs.push(sig);
+        }
 
-    bench_per_sig("slh-dsa 0.2.0 BatchSign=16 (MT FastPool)", 16, 10, || {
-        pool_mt.run_tasks(16, &|_| {
-            let _ = black_box(slh_sk_f.try_sign_with_context(msg, b"", None).unwrap());
-        });
-    });
-    #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
-    if let Ok(gpu) = mach205::gpu_metal::MetalSlhEngine::new() {
-        let pool6 = FastPool::new(6);
-        bench_per_sig("mach205 Metal GPU BatchSign=16 (stateless)", 16, 20, || {
-            let _ = black_box(gpu.sign_batch(&sk_f, &pool6, b"", &msgs_16, None));
-        });
+        println!("\n=== SLH-DSA-SHA2-128f Distinct-Key Batch Verify ===");
+        for &b in &[256usize, 1024] {
+            let order: Vec<usize> = (0..b).map(|k| (k * 37 + 13) % n_distinct).collect();
+            let items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = order
+                .iter()
+                .map(|&i| (&pks[i], &b""[..], msgs[i].as_slice(), sigs[i].as_slice()))
+                .collect();
+
+            bench_per_sig(&format!("slh-dsa 0.2.0 MT Verify (B={b})"), b, 6, || {
+                pool_mt.run_tasks(b, &|k| {
+                    let i = order[k];
+                    assert!(black_box(slh_vks[i].try_verify_with_context(&msgs[i], b"", &slh_sigs[i]).is_ok()));
+                });
+            });
+            let r_cpu = verify_batch::<Sha2_128f>(&pool_mt, &items);
+            assert!(r_cpu.iter().all(|&x| x));
+            bench_per_sig(&format!("mach205 CPU MT verify_batch (B={b})"), b, 10, || {
+                let r = black_box(verify_batch::<Sha2_128f>(&pool_mt, &items));
+                debug_assert!(r[0]);
+            });
+            #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+            if let Some(ref gv) = gpu_verify {
+                let r_gpu = gv.verify_batch_sha2::<Sha2_128f>(&pool_mt, &items);
+                assert!(r_gpu.iter().all(|&x| x), "MetalVerifyEngine SHA2-128f false negative!");
+                bench_per_sig(&format!("mach205 Metal GPU verify_batch (B={b})"), b, 10, || {
+                    let r = black_box(gv.verify_batch_sha2::<Sha2_128f>(&pool_mt, &items));
+                    debug_assert!(r[0]);
+                });
+            }
+        }
     }
-    bench_per_sig("slh-dsa 0.2.0 Verify 1T", 1, 100, || {
-        assert!(black_box(slh_vk_f.try_verify_with_context(msg, b"", &slh_sig_f).is_ok()));
-    });
-    bench_per_sig("slh-dsa 0.2.0 BatchVerify=256 (MT FastPool)", 256, 10, || {
-        pool_mt.run_tasks(256, &|_| {
-            assert!(black_box(slh_vk_f.try_verify_with_context(msg, b"", &slh_sig_f).is_ok()));
-        });
-    });
-    let items_f: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = (0..256).map(|_| (&pk_f, &b""[..], &msg[..], sig_f.as_slice())).collect();
-    bench_per_sig("mach205 BatchVerify=256 (MT FastPool)", 256, 20, || {
-        let r = black_box(verify_batch::<Sha2_128f>(&pool_mt, &items_f));
-        debug_assert!(r[0]);
-    });
 
     // --- 3. SLH-DSA-SHAKE-128s ---
-    println!("\n=== SLH-DSA-SHAKE-128s (Batch Sign=16, Batch Verify=256) ===");
-    let sk_ks = ShakeSigningKey::<Shake128s>::keygen_parallel([0x31; 16], [0x32; 16], [0x33; 16]);
-    let pk_ks = sk_ks.pk_bytes();
-    let sig_ks = sk_ks.sign_fast_pool(&pool_mt, b"", msg, None, None);
-    let slh_sk_ks = SlhSk::<slh_dsa::Shake128s>::try_from(sk_ks.sk_bytes().as_slice()).unwrap();
-    let slh_vk_ks = SlhVk::<slh_dsa::Shake128s>::try_from(pk_ks.as_slice()).unwrap();
-    let slh_sig_ks = slh_dsa::Signature::<slh_dsa::Shake128s>::try_from(sig_ks.as_slice()).unwrap();
+    {
+        let mut pks = Vec::with_capacity(n_distinct);
+        let mut msgs = Vec::with_capacity(n_distinct);
+        let mut sigs = Vec::with_capacity(n_distinct);
+        let mut slh_vks = Vec::with_capacity(n_distinct);
+        let mut slh_sigs = Vec::with_capacity(n_distinct);
+        for i in 0..n_distinct {
+            let sk = ShakeSigningKey::<Shake128s>::keygen_parallel(gen_seed(7, i), gen_seed(8, i), gen_seed(9, i));
+            let pk = sk.pk_bytes();
+            let msg = format!("tx-shake-128s-payload-{i:08x}!!!!!!!").into_bytes();
+            let sig = sk.sign_fast_pool(&pool_mt, b"", &msg, None, None);
+            slh_vks.push(SlhVk::<slh_dsa::Shake128s>::try_from(pk.as_slice()).unwrap());
+            slh_sigs.push(slh_dsa::Signature::<slh_dsa::Shake128s>::try_from(sig.as_slice()).unwrap());
+            pks.push(pk);
+            msgs.push(msg);
+            sigs.push(sig);
+        }
 
-    bench_per_sig("slh-dsa 0.2.0 BatchSign=16 (MT FastPool)", 16, 2, || {
-        pool_mt.run_tasks(16, &|_| {
-            let _ = black_box(slh_sk_ks.try_sign_with_context(msg, b"", None).unwrap());
-        });
-    });
-    bench_per_sig("slh-dsa 0.2.0 Verify 1T", 1, 100, || {
-        assert!(black_box(slh_vk_ks.try_verify_with_context(msg, b"", &slh_sig_ks).is_ok()));
-    });
-    bench_per_sig("slh-dsa 0.2.0 BatchVerify=256 (MT FastPool)", 256, 10, || {
-        pool_mt.run_tasks(256, &|_| {
-            assert!(black_box(slh_vk_ks.try_verify_with_context(msg, b"", &slh_sig_ks).is_ok()));
-        });
-    });
-    let items_ks: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = (0..256).map(|_| (&pk_ks, &b""[..], &msg[..], sig_ks.as_slice())).collect();
-    bench_per_sig("mach205 BatchVerify=256 (MT FastPool)", 256, 20, || {
-        let r = black_box(verify_batch_shake::<Shake128s>(&pool_mt, &items_ks));
-        debug_assert!(r[0]);
-    });
+        println!("\n=== SLH-DSA-SHAKE-128s Distinct-Key Batch Verify ===");
+        for &b in &[256usize, 1024, 4096] {
+            let order: Vec<usize> = (0..b).map(|k| (k * 37 + 13) % n_distinct).collect();
+            let items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = order
+                .iter()
+                .map(|&i| (&pks[i], &b""[..], msgs[i].as_slice(), sigs[i].as_slice()))
+                .collect();
+
+            if b == 256 || b == 1024 {
+                bench_per_sig(&format!("slh-dsa 0.2.0 MT Verify (B={b})"), b, 6, || {
+                    pool_mt.run_tasks(b, &|k| {
+                        let i = order[k];
+                        assert!(black_box(slh_vks[i].try_verify_with_context(&msgs[i], b"", &slh_sigs[i]).is_ok()));
+                    });
+                });
+            }
+            let r_cpu = verify_batch_shake::<Shake128s>(&pool_mt, &items);
+            assert!(r_cpu.iter().all(|&x| x));
+            bench_per_sig(&format!("mach205 CPU MT verify_batch (B={b})"), b, 10, || {
+                let r = black_box(verify_batch_shake::<Shake128s>(&pool_mt, &items));
+                debug_assert!(r[0]);
+            });
+            #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+            if let Some(ref gv) = gpu_verify {
+                let r_gpu = gv.verify_batch_shake::<Shake128s>(&pool_mt, &items);
+                assert!(r_gpu.iter().all(|&x| x), "MetalVerifyEngine SHAKE-128s false negative!");
+                bench_per_sig(&format!("mach205 Metal GPU verify_batch (B={b})"), b, 10, || {
+                    let r = black_box(gv.verify_batch_shake::<Shake128s>(&pool_mt, &items));
+                    debug_assert!(r[0]);
+                });
+            }
+        }
+    }
 
     // --- 4. SLH-DSA-SHAKE-128f ---
-    println!("\n=== SLH-DSA-SHAKE-128f (Batch Sign=16, Batch Verify=256) ===");
-    let sk_kf = ShakeSigningKey::<Shake128f>::keygen_parallel([0x41; 16], [0x42; 16], [0x43; 16]);
-    let pk_kf = sk_kf.pk_bytes();
-    let sig_kf = sk_kf.sign_fast_pool(&pool_mt, b"", msg, None, None);
-    let slh_sk_kf = SlhSk::<slh_dsa::Shake128f>::try_from(sk_kf.sk_bytes().as_slice()).unwrap();
-    let slh_vk_kf = SlhVk::<slh_dsa::Shake128f>::try_from(pk_kf.as_slice()).unwrap();
-    let slh_sig_kf = slh_dsa::Signature::<slh_dsa::Shake128f>::try_from(sig_kf.as_slice()).unwrap();
+    {
+        let mut pks = Vec::with_capacity(n_distinct);
+        let mut msgs = Vec::with_capacity(n_distinct);
+        let mut sigs = Vec::with_capacity(n_distinct);
+        let mut slh_vks = Vec::with_capacity(n_distinct);
+        let mut slh_sigs = Vec::with_capacity(n_distinct);
+        for i in 0..n_distinct {
+            let sk = ShakeSigningKey::<Shake128f>::keygen_parallel(gen_seed(10, i), gen_seed(11, i), gen_seed(12, i));
+            let pk = sk.pk_bytes();
+            let msg = format!("tx-shake-128f-payload-{i:08x}!!!!!!!").into_bytes();
+            let sig = sk.sign_fast_pool(&pool_mt, b"", &msg, None, None);
+            slh_vks.push(SlhVk::<slh_dsa::Shake128f>::try_from(pk.as_slice()).unwrap());
+            slh_sigs.push(slh_dsa::Signature::<slh_dsa::Shake128f>::try_from(sig.as_slice()).unwrap());
+            pks.push(pk);
+            msgs.push(msg);
+            sigs.push(sig);
+        }
 
-    bench_per_sig("slh-dsa 0.2.0 BatchSign=16 (MT FastPool)", 16, 5, || {
-        pool_mt.run_tasks(16, &|_| {
-            let _ = black_box(slh_sk_kf.try_sign_with_context(msg, b"", None).unwrap());
-        });
-    });
-    #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
-    if let Ok(gpu_k) = mach205::gpu_metal_shake::MetalShakeEngine::new() {
-        let pool6 = FastPool::new(6);
-        let pool10 = FastPool::new(10);
-        bench_per_sig("mach205 Metal GPU Sign 1x (stateless)", 1, 80, || {
-            let _ = black_box(gpu_k.sign(&sk_kf, &pool10, b"", msg, None, None));
-        });
-        bench_per_sig("mach205 Metal GPU BatchSign=16 (stateless)", 16, 20, || {
-            let _ = black_box(gpu_k.sign_batch(&sk_kf, &pool6, b"", &msgs_16, None));
-        });
+        println!("\n=== SLH-DSA-SHAKE-128f Distinct-Key Batch Verify ===");
+        for &b in &[256usize, 1024] {
+            let order: Vec<usize> = (0..b).map(|k| (k * 37 + 13) % n_distinct).collect();
+            let items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = order
+                .iter()
+                .map(|&i| (&pks[i], &b""[..], msgs[i].as_slice(), sigs[i].as_slice()))
+                .collect();
+
+            bench_per_sig(&format!("slh-dsa 0.2.0 MT Verify (B={b})"), b, 4, || {
+                pool_mt.run_tasks(b, &|k| {
+                    let i = order[k];
+                    assert!(black_box(slh_vks[i].try_verify_with_context(&msgs[i], b"", &slh_sigs[i]).is_ok()));
+                });
+            });
+            let r_cpu = verify_batch_shake::<Shake128f>(&pool_mt, &items);
+            assert!(r_cpu.iter().all(|&x| x));
+            bench_per_sig(&format!("mach205 CPU MT verify_batch (B={b})"), b, 6, || {
+                let r = black_box(verify_batch_shake::<Shake128f>(&pool_mt, &items));
+                debug_assert!(r[0]);
+            });
+            #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+            if let Some(ref gv) = gpu_verify {
+                let r_gpu = gv.verify_batch_shake::<Shake128f>(&pool_mt, &items);
+                assert!(r_gpu.iter().all(|&x| x), "MetalVerifyEngine SHAKE-128f false negative!");
+                bench_per_sig(&format!("mach205 Metal GPU verify_batch (B={b})"), b, 6, || {
+                    let r = black_box(gv.verify_batch_shake::<Shake128f>(&pool_mt, &items));
+                    debug_assert!(r[0]);
+                });
+            }
+        }
     }
-    bench_per_sig("slh-dsa 0.2.0 Verify 1T", 1, 50, || {
-        assert!(black_box(slh_vk_kf.try_verify_with_context(msg, b"", &slh_sig_kf).is_ok()));
-    });
-    bench_per_sig("slh-dsa 0.2.0 BatchVerify=256 (MT FastPool)", 256, 6, || {
-        pool_mt.run_tasks(256, &|_| {
-            assert!(black_box(slh_vk_kf.try_verify_with_context(msg, b"", &slh_sig_kf).is_ok()));
-        });
-    });
-    let items_kf: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = (0..256).map(|_| (&pk_kf, &b""[..], &msg[..], sig_kf.as_slice())).collect();
-    bench_per_sig("mach205 BatchVerify=256 (MT FastPool)", 256, 12, || {
-        let r = black_box(verify_batch_shake::<Shake128f>(&pool_mt, &items_kf));
-        debug_assert!(r[0]);
-    });
+    let _ = SlhSk::<slh_dsa::Sha2_128s>::try_from(&[0u8; 64][..]);
 }

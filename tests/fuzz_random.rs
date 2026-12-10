@@ -248,4 +248,41 @@ fn os_random_fuzz_metal_gpu_chunk_boundaries() {
             assert_eq!(sk_b[i], sk_ks.sign_fast_pool(&pool10, b"fuzz", msgs[i], None, None));
         }
     }
+
+    // Also fuzz MetalVerifyEngine on mixed valid + tampered + wrong-PK + bad-len + ctx=256 batches!
+    let gv = mach205::gpu_metal_verify::MetalVerifyEngine::new().expect("MetalVerifyEngine init");
+    let pk_s = sk_s.pk_bytes();
+    let pk_ks = sk_ks.pk_bytes();
+    let mut wrong_pk_s = pk_s;
+    wrong_pk_s[31] ^= 0x01;
+    let sig_s_ok = sk_s.sign_fast_pool(&pool10, b"ok", b"hello", None, None);
+    let mut sig_s_bad = sig_s_ok.clone();
+    sig_s_bad[4000] ^= 0x40;
+    let short_sig = &sig_s_ok[..100];
+    let bad_ctx = vec![0u8; 256];
+    let sha2_items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = vec![
+        (&pk_s, b"ok", b"hello", &sig_s_ok),
+        (&wrong_pk_s, b"ok", b"hello", &sig_s_ok),
+        (&pk_s, b"ok", b"wrong", &sig_s_ok),
+        (&pk_s, b"ok", b"hello", &sig_s_bad),
+        (&pk_s, b"ok", b"hello", short_sig),
+        (&pk_s, &bad_ctx, b"hello", &sig_s_ok),
+    ];
+    assert_eq!(
+        gv.verify_batch_sha2::<Sha2_128s>(&pool10, &sha2_items),
+        vec![true, false, false, false, false, false]
+    );
+    let sig_ks_ok = sk_ks.sign_fast_pool(&pool10, b"ok", b"hello", None, None);
+    let mut sig_ks_bad = sig_ks_ok.clone();
+    sig_ks_bad[500] ^= 0x08;
+    let shake_items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = vec![
+        (&pk_ks, b"ok", b"hello", &sig_ks_ok),
+        (&pk_ks, b"ok", b"hello", &sig_ks_bad),
+        (&pk_ks, &bad_ctx, b"hello", &sig_ks_ok),
+        (&pk_ks, b"ok", b"hello", &sig_ks_ok[..50]),
+    ];
+    assert_eq!(
+        gv.verify_batch_shake::<Shake128s>(&pool10, &shake_items),
+        vec![true, false, false, false]
+    );
 }

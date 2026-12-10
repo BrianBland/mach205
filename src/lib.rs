@@ -16,3 +16,5 @@ pub use keccak as keccak_fast;
 pub mod gpu_metal;
 #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
 pub mod gpu_metal_shake;
+#[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+pub mod gpu_metal_verify;

@@ -969,7 +969,7 @@ pub fn verify_shake<P: Sha2Cat1Params>(
 }
 
 /// Parallel batch verification of independent FIPS 205 `SLH-DSA-SHAKE` signatures using `FastPool`.
-/// Ideal for blockchain block verification (each item is `(pk, ctx, msg, sig)`).
+/// Each item is `(pk, ctx, msg, sig)`; returns one verdict per item in input order.
 pub fn verify_batch_shake<P: Sha2Cat1Params>(
     pool: &FastPool,
     items: &[(&[u8; 32], &[u8], &[u8], &[u8])],

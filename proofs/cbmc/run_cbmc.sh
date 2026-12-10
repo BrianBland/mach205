@@ -57,6 +57,19 @@ pathlib.Path("slh_sha2_wiring.h").write_text(wired)
 shake_src = pathlib.Path("../../shaders/slh_shake.metal").read_text()
 shake_c = strip_msl(shake_src)
 pathlib.Path("slh_shake_projected.h").write_text(shake_c)
+
+# 3. Project shared verification helpers from shaders/slh_verify.metal
+ver_src = pathlib.Path("../../shaders/slh_verify.metal").read_text()
+# Extract only up to PART A (wots_lengths_from_u32x4 / wots_lengths_from_u64x2 + ADRS helpers)
+cut = ver_src.find("// PART A:")
+ver_c = ver_src[:cut]
+ver_c = ver_c.replace("#include <metal_stdlib>", "").replace("using namespace metal;", "")
+ver_c = re.sub(r'\bdevice\s+', '', ver_c)
+ver_c = re.sub(r'\buint4\(', 'make_uint4(', ver_c)
+ver_c = re.sub(r'\buint\(', '(uint)(', ver_c)
+ver_c = re.sub(r'\bulong\(', '(ulong)(', ver_c)
+ver_c = re.sub(r'\buchar\(', '(uchar)(', ver_c)
+pathlib.Path("slh_verify_projected.h").write_text(ver_c)
 PY
 
 echo "=== CBMC Verification 1/2: shaders/slh_sha2.metal ==="
@@ -67,5 +80,11 @@ cbmc verify_metal_shader.c \
 echo ""
 echo "=== CBMC Verification 2/2: shaders/slh_shake.metal ==="
 cbmc verify_shake_shader.c \
+    --bounds-check --pointer-check --div-by-zero-check --signed-overflow-check \
+    --unwinding-assertions
+
+echo ""
+echo "=== CBMC Verification 3/3: shaders/slh_verify.metal ==="
+cbmc verify_batch_shader.c \
     --bounds-check --pointer-check --div-by-zero-check --signed-overflow-check \
     --unwinding-assertions

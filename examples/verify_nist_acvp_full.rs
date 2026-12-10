@@ -36,6 +36,8 @@ fn main() {
     let gpu_sha2 = mach205::gpu_metal::MetalSlhEngine::new().ok();
     #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
     let gpu_shake = mach205::gpu_metal_shake::MetalShakeEngine::new().ok();
+    #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+    let gpu_verify = mach205::gpu_metal_verify::MetalVerifyEngine::new().ok();
 
     let (mut kg_n, mut sg_n, mut sv_pos, mut sv_neg) = (0usize, 0usize, 0usize, 0usize);
 
@@ -126,6 +128,17 @@ fn main() {
                     other => panic!("unexpected parameterSet {other}"),
                 };
                 assert_eq!(got, expect, "SV mismatch {ps} tc={tc} (expected {expect}, got {got})");
+                #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+                if let Some(ref gv) = gpu_verify {
+                    let ggot = match ps {
+                        "SLH-DSA-SHA2-128s" => gv.verify_batch_sha2::<Sha2_128s>(&pool, &[(&pk, &ctx, &msg, &sig)])[0],
+                        "SLH-DSA-SHA2-128f" => gv.verify_batch_sha2::<Sha2_128f>(&pool, &[(&pk, &ctx, &msg, &sig)])[0],
+                        "SLH-DSA-SHAKE-128s" => gv.verify_batch_shake::<Shake128s>(&pool, &[(&pk, &ctx, &msg, &sig)])[0],
+                        "SLH-DSA-SHAKE-128f" => gv.verify_batch_shake::<Shake128f>(&pool, &[(&pk, &ctx, &msg, &sig)])[0],
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(ggot, expect, "SV Metal GPU mismatch {ps} tc={tc} (expected {expect}, got {ggot})");
+                }
                 if expect { sv_pos += 1; } else { sv_neg += 1; }
             }
             _ => {}

@@ -53,7 +53,7 @@ fn differential_128s_matches_fips205_and_slh_dsa() {
         fips_sk_bytes.copy_from_slice(&sk.sk_bytes());
         let fips_sk = ref_128s::PrivateKey::try_from_bytes(fips_sk_bytes).unwrap();
         let fips_pk = ref_128s::PublicKey::try_from_bytes(sk.pk_bytes()).unwrap();
-        let ref_sig = fips_sk.try_sign_with_rng(&mut rand_core::OsRng, &msg, &ctx, false).unwrap();
+        let ref_sig = fips_sk.try_sign(&msg, &ctx, false).unwrap();
 
         let sig_1t = sk.sign_single_thread(&ctx, &msg, None);
         let sig_pool = sk.sign_fast_pool(&pool, &ctx, &msg, None, None);
@@ -108,7 +108,7 @@ fn differential_128f_matches_fips205_and_slh_dsa() {
         let mut fips_sk_bytes = [0u8; 64];
         fips_sk_bytes.copy_from_slice(&sk.sk_bytes());
         let fips_sk = ref_128f::PrivateKey::try_from_bytes(fips_sk_bytes).unwrap();
-        let ref_sig = fips_sk.try_sign_with_rng(&mut rand_core::OsRng, &msg, &ctx, false).unwrap();
+        let ref_sig = fips_sk.try_sign(&msg, &ctx, false).unwrap();
 
         let sig_1t = sk.sign_single_thread(&ctx, &msg, None);
         let sig_pool = sk.sign_fast_pool(&pool, &ctx, &msg, None, None);
@@ -163,7 +163,7 @@ fn differential_shake_128s_matches_fips205_and_slh_dsa() {
         let fips_sk = ref_shake_128s::PrivateKey::try_from_bytes(fips_sk_bytes).unwrap();
         let fips_pk = ref_shake_128s::PublicKey::try_from_bytes(sk.pk_bytes()).unwrap();
         let ref_sig = fips_sk
-            .try_sign_with_rng(&mut rand_core::OsRng, &msg, &ctx, false)
+            .try_sign(&msg, &ctx, false)
             .unwrap();
 
         let sig_1t = sk.sign_single_thread(&ctx, &msg, None);
@@ -218,7 +218,7 @@ fn differential_shake_128f_matches_fips205_and_slh_dsa() {
         fips_sk_bytes.copy_from_slice(&sk.sk_bytes());
         let fips_sk = ref_shake_128f::PrivateKey::try_from_bytes(fips_sk_bytes).unwrap();
         let ref_sig = fips_sk
-            .try_sign_with_rng(&mut rand_core::OsRng, &msg, &ctx, false)
+            .try_sign(&msg, &ctx, false)
             .unwrap();
 
         let sig_1t = sk.sign_single_thread(&ctx, &msg, None);

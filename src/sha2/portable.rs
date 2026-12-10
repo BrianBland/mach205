@@ -1,14 +1,102 @@
 //! Portable pure-Rust SHA-256 backend (fallback for non-aarch64/non-x86_64 and runtime CPU fallback).
 
 
-/// Portable single-block SHA-256 compression using `sha2::compress256`.
+/// Pure-Rust FIPS 180-4 SHA-256 block compression (zero external dependencies).
 #[inline]
 pub fn compress_block_portable(state: &mut [u32; 8], block_words: &[u32; 16]) {
-    let mut block = [0u8; 64];
-    for i in 0..16 {
-        block[i * 4..(i + 1) * 4].copy_from_slice(&block_words[i].to_be_bytes());
+    let mut w = [0u32; 64];
+    w[..16].copy_from_slice(block_words);
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
     }
-    sha2::compress256(state, &[*sha2::digest::generic_array::GenericArray::from_slice(&block)]);
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let t1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(super::SHA256_K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let t2 = s0.wrapping_add(maj);
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+    }
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
+}
+
+/// Pure-Rust one-shot SHA-256 over arbitrary byte slices (used on non-aarch64 targets).
+pub fn sha256_slices_portable(slices: &[&[u8]]) -> [u8; 32] {
+    let mut st = super::SHA256_IV;
+    let mut blk = [0u8; 64];
+    let mut pos = 0usize;
+    let mut total_bytes = 0u64;
+
+    let compress_bytes = |st: &mut [u32; 8], b: &[u8]| {
+        let mut w = [0u32; 16];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+        }
+        compress_block_portable(st, &w);
+    };
+
+    for &s in slices {
+        total_bytes += s.len() as u64;
+        let mut off = 0usize;
+        if pos > 0 {
+            let take = (64 - pos).min(s.len());
+            blk[pos..pos + take].copy_from_slice(&s[..take]);
+            pos += take;
+            off += take;
+            if pos == 64 {
+                compress_bytes(&mut st, &blk);
+                pos = 0;
+            }
+        }
+        while off + 64 <= s.len() {
+            compress_bytes(&mut st, &s[off..off + 64]);
+            off += 64;
+        }
+        let rem = s.len() - off;
+        if rem > 0 {
+            blk[..rem].copy_from_slice(&s[off..]);
+            pos = rem;
+        }
+    }
+
+    blk[pos] = 0x80;
+    pos += 1;
+    if pos > 56 {
+        blk[pos..64].fill(0);
+        compress_bytes(&mut st, &blk);
+        pos = 0;
+    }
+    blk[pos..56].fill(0);
+    blk[56..64].copy_from_slice(&(total_bytes * 8).to_be_bytes());
+    compress_bytes(&mut st, &blk);
+
+    let mut out = [0u8; 32];
+    for i in 0..8 {
+        out[i * 4..(i + 1) * 4].copy_from_slice(&st[i].to_be_bytes());
+    }
+    out
 }
 
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -17,11 +105,7 @@ mod impl_portable {
 
     #[inline(always)]
     fn compress_block(state: &mut [u32; 8], words: [u32; 16]) {
-        let mut block = [0u8; 64];
-        for i in 0..16 {
-            block[i * 4..i * 4 + 4].copy_from_slice(&words[i].to_be_bytes());
-        }
-        sha2::compress256(state, &[block.into()]);
+        super::compress_block_portable(state, &words);
     }
 
     #[inline(always)]
@@ -36,9 +120,11 @@ mod impl_portable {
     impl Sha256Midstate {
         pub fn from_pk_seed(pk_seed: &[u8; 16]) -> Self {
             let mut st = SHA256_IV;
-            let mut block = [0u8; 64];
-            block[..16].copy_from_slice(pk_seed);
-            sha2::compress256(&mut st, &[block.into()]);
+            let mut words = [0u32; 16];
+            for i in 0..4 {
+                words[i] = u32::from_be_bytes(pk_seed[i * 4..(i + 1) * 4].try_into().unwrap());
+            }
+            super::compress_block_portable(&mut st, &words);
             Self {
                 abcd: [st[0], st[1], st[2], st[3]],
                 efgh: [st[4], st[5], st[6], st[7]],
@@ -341,9 +427,12 @@ mod impl_portable {
             buf[end - 8..end].copy_from_slice(&total_bits.to_be_bytes());
             let mut st = self.state();
             for b in 0..blocks {
-                let mut blk = [0u8; 64];
-                blk.copy_from_slice(&buf[b * 64..(b + 1) * 64]);
-                sha2::compress256(&mut st, &[blk.into()]);
+                let mut words = [0u32; 16];
+                for i in 0..16 {
+                    let o = b * 64 + i * 4;
+                    words[i] = u32::from_be_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
+                }
+                super::compress_block_portable(&mut st, &words);
             }
             [st[0], st[1], st[2], st[3]]
         }

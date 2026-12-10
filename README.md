@@ -1,18 +1,19 @@
 # mach205
 
-Ultra-fast, 100% NIST FIPS 205 conforming **SLH-DSA** (`SHA2-128s`, `SHA2-128f`, `SHAKE-128s`, `SHAKE-128f`) signing, verification, and blockchain batch verification in Rust.
+Zero-dependency (default CPU), 100% NIST FIPS 205 conforming **SLH-DSA** (`SHA2-128s`, `SHA2-128f`, `SHAKE-128s`, `SHAKE-128f`) signing, verification, and high-throughput batch signing & batch verification in Rust.
 
-- **Sub-millisecond `SLH-DSA-SHA2-128s` signing**: **`0.953 ms` stateless** / **`0.853 ms` +top** / **`0.826 ms` +d2** on Apple M4 Max (Metal GPU + 10 P-cores, **`75×–87×`** vs 1T `slh-dsa 0.2.0`), and **`0.929 ms` pure CPU** (`1.168 ms` stateless) on AMD Zen 5 Strix Halo (**`95×–120×`** vs 1T `slh-dsa 0.2.0`).
+- **Zero runtime dependencies** for default CPU builds (no `rayon`, no external `sha2` crate; only optional `metal` + `objc` behind `features = ["metal-gpu"]`).
+- **Sub-millisecond `SLH-DSA-SHA2-128s` signing**: **`0.953 ms` stateless** / **`0.853 ms` +top** / **`0.826 ms` +d2** on Apple M4 Max (Metal GPU + 10 P-cores, **`74×–85×`** vs 1T `slh-dsa 0.2.0`), and **`0.929 ms` pure CPU** (`1.168 ms` stateless) on AMD Zen 5 Strix Halo (**`95×–120×`** vs 1T `slh-dsa 0.2.0`).
 - **Sub-100 µs `SLH-DSA-SHA2-128f` signing**: **`85 µs`** (`d=5`) / **`106 µs`** stateless on Zen 5 AVX-512 (**`50×–62×`** vs `slh-dsa`), **`160 µs`** (`d=5`) / **`203 µs`** stateless on M4 Max CPU (**`17×–22×`** vs `slh-dsa`).
-- **`SLH-DSA-SHAKE-128s/128f` on Metal GPU & AVX-512**: **`2.44 ms` stateless / `1.798 ms` (+d2)** `SHAKE-128s` and **`443 µs` stateless (`232 µs/sig` Batch=16)** `SHAKE-128f` on M4 Max Metal GPU (**`124×–168×`** vs 1T `slh-dsa`, **`19.4×`** vs 14-thread `slh-dsa`!); **`3.40 ms` stateless / `3.01 ms` cached pure CPU** on Zen 5 AVX-512 (**`154×–174×`** vs `slh-dsa`).
-- **Blockchain batch verification (`verify_batch` / `verify_batch_shake`)**: **`293,270 sigs/s` (`3.41 µs/sig`)** `SHA2-128s`, **`98,541 sigs/s`** `SHA2-128f`, **`60,360 sigs/s`** `SHAKE-128s`, **`21,800 sigs/s`** `SHAKE-128f` on Apple M4 Max (**`1.8×–2.1×`** faster than multi-threaded `slh-dsa 0.2.0 + sha2/asm` on the same 14-thread pool!).
-- **Formally verified & exhaustively fuzzed**: **27 Lean 4.36 theorems** (0 `sorry`), **4,610 CBMC 6.11 checks** (0 failed) directly on mechanically projected production Metal shaders, **152/152 official NIST ACVP FIPS 205** vectors (`40 keyGen`, `56 sigGen` CPU+GPU, `56 sigVer` incl. 48 official malformed/negative via `./scripts/run_nist_acvp_full.sh`), **OS-CSPRNG randomized fuzzing** (`tests/fuzz_random.rs`), and **Miri**-audited lock-free `FastPool`.
+- **`SLH-DSA-SHAKE-128s/128f` on Metal GPU & AVX-512**: **`2.44 ms` stateless / `1.798 ms` (+d2)** `SHAKE-128s` and **`443 µs` stateless (`232 µs/sig` Batch=16)** `SHAKE-128f` on M4 Max Metal GPU (**`124×–168×`** vs 1T `slh-dsa`, **`19.4×`** vs 14-thread `slh-dsa`); **`3.40 ms` stateless / `3.01 ms` cached pure CPU** on Zen 5 AVX-512 (**`154×–174×`** vs `slh-dsa`).
+- **Distinct-key batch verification (`verify_batch` / `MetalVerifyEngine`)**: **`579,715 sigs/s` (`1.72 µs/sig`)** `SHA2-128s`, **`150,889 sigs/s`** `SHA2-128f`, **`259,791 sigs/s` (`3.85 µs/sig`)** `SHAKE-128s`, **`76,445 sigs/s`** `SHAKE-128f` on Apple M4 Max (**`3.4×–8.0×`** faster than 14-thread `slh-dsa 0.2.0 + sha2/asm` on distinct keys, messages, and signatures).
+- **Formally verified & exhaustively fuzzed**: **28 Lean 4.36 theorems** (0 `sorry`), **4,748 CBMC 6.11 checks** (0 failed) directly on mechanically projected production Metal shaders, **152/152 official NIST ACVP FIPS 205** vectors (`40 keyGen`, `56 sigGen` CPU+GPU, `56 sigVer` CPU+GPU incl. 48 official malformed/negative via `./scripts/run_nist_acvp_full.sh`), **OS-CSPRNG randomized fuzzing** (`tests/fuzz_random.rs`), and **Miri**-audited lock-free `FastPool`.
 
 ---
 
 ## Benchmarks vs. SOTA Rust & C Libraries
 
-All timings are **median** (with **min** in parentheses where notable). All libraries are compiled with full hardware crypto acceleration (`--features sha2-asm`, ARMv8 `sha2`/`sha3`, AVX-512/SHA-NI). Speedup multiples compare directly against **`slh-dsa 0.2.0`** (1T vs 1T for single-thread rows, and **MT vs MT** in the dedicated Blockchain Batch table!). All signatures are 100% bit-exact deterministic NIST FIPS 205 signatures.
+All timings are **median** (with **min** in parentheses where notable). Reference libraries are compiled with full hardware crypto acceleration (`sha2/asm`, ARMv8 `sha2`/`sha3`, AVX-512/SHA-NI). Speedup multiples compare directly against **`slh-dsa 0.2.0`** (1T vs 1T for single-signature tables, and **MT vs MT** in the Batch table). All signatures are 100% bit-exact deterministic NIST FIPS 205 signatures.
 
 ### 1. Apple M4 Max — Single-Signature Latency (10 P-cores + 4 E-cores, ARMv8 `sha2`/`sha3`, 32-core Metal GPU)
 
@@ -45,16 +46,16 @@ All timings are **median** (with **min** in parentheses where notable). All libr
 
 ---
 
-### 2. Apple M4 Max — Blockchain Batch Throughput (`mach205` vs. Multi-Threaded `slh-dsa 0.2.0`)
+### 2. Apple M4 Max — Batch Signing & Distinct-Key Batch Verification (`mach205` vs. Multi-Threaded `slh-dsa 0.2.0`)
 
-Head-to-head on the **exact same 14-thread AMP `FastPool`** (`examples/bench_batch.rs`): Batch Sign (`B = 16`, stateless) and Blockchain Block Verify (`B = 256` independent signatures).
+Head-to-head on the **exact same 14-thread AMP `FastPool`** (`examples/bench_batch.rs`): Batch Sign (`B = 16`, stateless) and Distinct-Key Batch Verify (distinct public keys, messages, and signatures across `B = 1,024` for `128f` and `B = 4,096` for `128s`, verifying all verdicts end-to-end).
 
-| Variant | `slh-dsa` 14T BatchSign | `mach205` GPU BatchSign (stateless) | **MT Speedup** | `slh-dsa` 14T BatchVerify | `mach205` 14T `verify_batch` | **MT Speedup** |
-|---|---:|---:|---:|---:|---:|---:|
-| **`SHA2-128s`** | 8.98 ms/sig (`111`/s) | **0.819 ms/sig** (`1,221`/s; cached **`0.705 ms`** / `1,419`/s) | **11.0×** (`12.7×`) | 7.07 µs/sig (`141.5k`/s) | **3.41 µs/sig** (`293.3k`/s, min `3.03 µs`) | **2.1×** |
-| **`SHA2-128f`** | 426.9 µs/sig (`2,342`/s) | **166.4 µs/sig** (`6,009`/s, min `149 µs`) | **2.6×** | 18.82 µs/sig (`53.1k`/s) | **10.15 µs/sig** (`98.5k`/s, min `9.26 µs`) | **1.9×** |
-| **`SHAKE-128s`** | 42.46 ms/sig (`24`/s) | **2.185 ms/sig** (`458`/s, min `2.16 ms`) | **19.4×** | 29.30 µs/sig (`34.1k`/s) | **16.57 µs/sig** (`60.4k`/s, min `14.09 µs`) | **1.8×** |
-| **`SHAKE-128f`** | 1.922 ms/sig (`520`/s) | **232 µs/sig** (`4,309`/s) | **8.3×** | 94.62 µs/sig (`10.6k`/s) | **45.87 µs/sig** (`21.8k`/s, min `44.3 µs`) | **2.1×** |
+| Variant | `slh-dsa` 14T BatchSign | `mach205` GPU BatchSign (stateless) | **MT Sign Speedup** | `slh-dsa` 14T BatchVerify | `mach205` 14T CPU `verify_batch` | `mach205` `MetalVerifyEngine` (GPU+CPU) | **MT Verify Speedup** |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`SHA2-128s`** | 8.98 ms/sig (`111`/s) | **0.819 ms/sig** (`1,221`/s; cached **`0.705 ms`**) | **11.0×** (`12.7×`) | 7.13 µs/sig (`140.3k`/s) | 3.54 µs/sig (`282.3k`/s, **2.0×**) | **1.72 µs/sig** (**`579.7k`/s**, min `1.55 µs`) | **4.1×** |
+| **`SHA2-128f`** | 426.9 µs/sig (`2,342`/s) | **166.4 µs/sig** (`6,009`/s, min `149 µs`) | **2.6×** | 22.28 µs/sig (`44.9k`/s) | 11.17 µs/sig (`89.5k`/s, **2.0×**) | **6.63 µs/sig** (**`150.9k`/s**, min `6.57 µs`) | **3.4×** |
+| **`SHAKE-128s`** | 42.46 ms/sig (`24`/s) | **2.185 ms/sig** (`458`/s, min `2.16 ms`) | **19.4×** | 30.63 µs/sig (`32.6k`/s) | 15.34 µs/sig (`65.2k`/s, **2.0×**) | **3.85 µs/sig** (**`259.8k`/s**, min `3.67 µs`) | **8.0×** |
+| **`SHAKE-128f`** | 1.922 ms/sig (`520`/s) | **232 µs/sig** (`4,309`/s) | **8.3×** | 91.69 µs/sig (`10.9k`/s) | 44.33 µs/sig (`22.6k`/s, **2.1×**) | **13.08 µs/sig** (**`76.4k`/s**, min `12.66 µs`) | **7.0×** |
 
 ---
 
@@ -87,7 +88,7 @@ let msg = b"hello post-quantum world";
 let sig = sk.sign_fast_pool(&pool, b"", msg, None, None);
 assert!(verify::<Sha2_128s>(&pk, b"", msg, &sig));
 
-// Parallel blockchain batch verification
+// Parallel batch verification (distinct keys, contexts, messages, signatures)
 assert_eq!(verify_batch::<Sha2_128s>(&pool, &[(&pk, b"", msg, &sig)]), vec![true]);
 
 // Optional multi-layer hypertree cache (100% bit-identical deterministic signatures)
@@ -98,7 +99,7 @@ assert_eq!(sig, sig_cached);
 
 For `SLH-DSA-SHAKE-128s` / `128f`, use `mach205::slh_shake::{Shake128s, Shake128f, ShakeSigningKey, CachedHypertreeShake, verify_shake, verify_batch_shake}`.
 
-For Apple Silicon Metal GPU signing, enable `features = ["metal-gpu"]` and use `mach205::gpu_metal::MetalSlhEngine` (SHA2) or `mach205::gpu_metal_shake::MetalShakeEngine` (SHAKE).
+For Apple Silicon Metal GPU signing and batch verification, enable `features = ["metal-gpu"]` and use `mach205::gpu_metal::MetalSlhEngine`, `mach205::gpu_metal_shake::MetalShakeEngine`, or `mach205::gpu_metal_verify::MetalVerifyEngine`.
 
 ## Architecture Layout
 
@@ -111,7 +112,7 @@ src/
 │   ├── mod.rs           # Shared Sha256Midstate, SHA256_K const fn, PRF_msg / H_msg
 │   ├── aarch64.rs       # ARMv8 sha2 60-round 4-way NEON backend
 │   ├── x86_64.rs        # x86_64 16-way AVX-512 + SHA-NI backend
-│   └── portable.rs      # Portable pure-Rust fallback (always compiled & cross-tested)
+│   └── portable.rs      # Zero-dependency pure-Rust fallback (always compiled & cross-tested)
 ├── keccak/
 │   ├── mod.rs           # Shared ShakeContext, KECCAK_RC const fn, SHAKE256 XOF
 │   ├── aarch64.rs       # ARMv8.2 sha3 3-way hybrid (2 NEON + 1 GPR) backend
@@ -119,18 +120,19 @@ src/
 │   └── portable.rs      # Portable 31-reg scalar fallback
 ├── slh.rs               # Shared FIPS 205 SLH-DSA-SHA2-128{s,f} + verify_batch
 ├── slh_shake.rs         # Shared FIPS 205 SLH-DSA-SHAKE-128{s,f} + verify_batch_shake
-├── gpu_metal.rs         # Apple Metal GPU SHA2 hybrid engine (heterogeneous GPU+CPU)
-└── gpu_metal_shake.rs   # Apple Metal GPU SHAKE hybrid engine (bit-interleaved 32-bit)
+├── gpu_metal.rs         # Apple Metal GPU SHA2 hybrid signer
+├── gpu_metal_shake.rs   # Apple Metal GPU SHAKE hybrid signer (bit-interleaved 32-bit)
+└── gpu_metal_verify.rs  # Apple Metal GPU dense staged batch verifier (SHA2 + SHAKE)
 ```
 
 ## Formal Verification & Conformance
 
-- **Lean 4 (`proofs/lean4/`)**: **27 kernel-checked theorems**, zero `sorry` (`lake build`).
-- **CBMC (`proofs/cbmc/run_cbmc.sh`)**: **4,610 formal assertions & bounds/overflow checks (0 failed)** directly on mechanically projected production `shaders/slh_sha2.metal` (4,145 checks) and `shaders/slh_shake.metal` (465 checks).
+- **Lean 4 (`proofs/lean4/`)**: **28 kernel-checked theorems**, zero `sorry` (`lake build`).
+- **CBMC (`proofs/cbmc/run_cbmc.sh`)**: **4,748 formal assertions & bounds/overflow checks (0 failed)** directly on mechanically projected production `shaders/slh_sha2.metal` (4,145 checks), `shaders/slh_shake.metal` (465 checks), and `shaders/slh_verify.metal` (138 checks).
 - **Official NIST ACVP FIPS 205 Corpus**:
   - Embedded offline KATs in `tests/nist_acvp.rs`.
-  - Complete **152/152 official `usnistgov/ACVP-Server` Category-1 corpus** (`40 keyGen`, `56 sigGen` CPU+Metal GPU, `56 sigVer` incl. **48 official malformed/negative signatures**, 0 FP / 0 FN) fetched and verified on demand via `./scripts/run_nist_acvp_full.sh`.
-- **OS-CSPRNG Randomized Fuzzing (`tests/fuzz_random.rs`)**: Real OS entropy (`/dev/urandom`) across random keys, 0–16 KB messages, 0–255 B contexts (+ rejected 256 B), hedged `opt_rand`, chunk boundaries (`Batch=1, 16, 17`), and structural bit-flip tamper mutations against `fips205 0.5.0` and `slh-dsa 0.2.0`.
+  - Complete **152/152 official `usnistgov/ACVP-Server` Category-1 corpus** (`40 keyGen`, `56 sigGen` CPU+Metal GPU, `56 sigVer` CPU+Metal GPU incl. **48 official malformed/negative signatures**, 0 FP / 0 FN) fetched and verified on demand via `./scripts/run_nist_acvp_full.sh`.
+- **OS-CSPRNG Randomized Fuzzing (`tests/fuzz_random.rs`)**: Real OS entropy (`/dev/urandom`) across random keys, 0–16 KB messages, 0–255 B contexts (+ rejected 256 B), hedged `opt_rand`, GPU chunk boundaries (`Batch=1, 16, 17`), mixed-tamper `MetalVerifyEngine` batches, and structural bit flips against `fips205 0.5.0` and `slh-dsa 0.2.0`.
 - **Miri (`cargo +nightly miri test --lib`)**: Zero UB / zero data races on `FastPool`.
 
 ## License

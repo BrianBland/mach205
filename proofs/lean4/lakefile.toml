@@ -1,0 +1,6 @@
+name = "mach205_proofs"
+version = "0.1.0"
+defaultTargets = ["Mach205"]
+
+[[lean_lib]]
+name = "Mach205"

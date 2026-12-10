@@ -16,10 +16,12 @@
   <text x="24" y="82" class="pt">1T Verify Latency (µs, lower is better)</text>
   <rect x="24.0" y="94" width="9" height="9" rx="2" fill="#2563eb"/>
   <text x="37.0" y="102" class="leg">mach205 1T</text>
-  <rect x="110.4" y="94" width="9" height="9" rx="2" fill="#9ca3af"/>
-  <text x="123.4" y="102" class="leg">slh-dsa 1T</text>
-  <rect x="193.0" y="94" width="9" height="9" rx="2" fill="#d97706"/>
-  <text x="206.0" y="102" class="leg">fips205 1T</text>
+  <rect x="110.4" y="94" width="9" height="9" rx="2" fill="#d97706"/>
+  <text x="123.4" y="102" class="leg">fastslhdsa 1T</text>
+  <rect x="210.7" y="94" width="9" height="9" rx="2" fill="#9ca3af"/>
+  <text x="223.7" y="102" class="leg">slh-dsa 1T</text>
+  <rect x="293.3" y="94" width="9" height="9" rx="2" fill="#0d9488"/>
+  <text x="306.3" y="102" class="leg">fips205 1T</text>
   <line x1="66" y1="326.0" x2="442" y2="326.0" stroke="#e5e7eb" stroke-dasharray="2 3"/>
   <text x="60" y="329.5" text-anchor="end" class="ax">20</text>
   <line x1="66" y1="292.1" x2="442" y2="292.1" stroke="#e5e7eb" stroke-dasharray="2 3"/>
@@ -32,26 +34,30 @@
   <text x="60" y="159.4" text-anchor="end" class="ax">2000</text>
   <line x1="66" y1="122.0" x2="442" y2="122.0" stroke="#e5e7eb" stroke-dasharray="2 3"/>
   <text x="60" y="125.5" text-anchor="end" class="ax">5000</text>
-  <rect x="78.0" y="312.3" width="21.3" height="13.7" rx="2.5" fill="#2563eb"/>
-  <rect x="102.3" y="256.7" width="21.3" height="69.3" rx="2.5" fill="#9ca3af"/>
-  <rect x="126.7" y="241.0" width="21.3" height="85.0" rx="2.5" fill="#d97706"/>
+  <rect x="78.0" y="312.3" width="15.2" height="13.7" rx="2.5" fill="#2563eb"/>
+  <rect x="96.2" y="315.6" width="15.2" height="10.4" rx="2.5" fill="#d97706"/>
+  <rect x="114.5" y="256.7" width="15.2" height="69.3" rx="2.5" fill="#9ca3af"/>
+  <rect x="132.8" y="241.0" width="15.2" height="85.0" rx="2.5" fill="#0d9488"/>
   <text x="113.0" y="344" text-anchor="middle" class="lblb">SHA2-128s</text>
-  <rect x="172.0" y="276.2" width="21.3" height="49.8" rx="2.5" fill="#2563eb"/>
-  <rect x="196.3" y="219.1" width="21.3" height="106.9" rx="2.5" fill="#9ca3af"/>
-  <rect x="220.7" y="203.1" width="21.3" height="122.9" rx="2.5" fill="#d97706"/>
+  <rect x="172.0" y="276.2" width="15.2" height="49.8" rx="2.5" fill="#2563eb"/>
+  <rect x="190.2" y="282.9" width="15.2" height="43.1" rx="2.5" fill="#d97706"/>
+  <rect x="208.5" y="219.1" width="15.2" height="106.9" rx="2.5" fill="#9ca3af"/>
+  <rect x="226.8" y="203.1" width="15.2" height="122.9" rx="2.5" fill="#0d9488"/>
   <text x="207.0" y="344" text-anchor="middle" class="lblb">SHA2-128f</text>
-  <rect x="266.0" y="280.8" width="21.3" height="45.2" rx="2.5" fill="#2563eb"/>
-  <rect x="290.3" y="207.9" width="21.3" height="118.1" rx="2.5" fill="#9ca3af"/>
-  <rect x="314.7" y="169.3" width="21.3" height="156.7" rx="2.5" fill="#d97706"/>
+  <rect x="266.0" y="280.8" width="15.2" height="45.2" rx="2.5" fill="#2563eb"/>
+  <rect x="284.2" y="282.2" width="15.2" height="43.8" rx="2.5" fill="#d97706"/>
+  <rect x="302.5" y="207.9" width="15.2" height="118.1" rx="2.5" fill="#9ca3af"/>
+  <rect x="320.8" y="169.3" width="15.2" height="156.7" rx="2.5" fill="#0d9488"/>
   <text x="301.0" y="344" text-anchor="middle" class="lblb">SHAKE-128s</text>
-  <rect x="360.0" y="245.7" width="21.3" height="80.3" rx="2.5" fill="#2563eb"/>
-  <rect x="384.3" y="170.0" width="21.3" height="156.0" rx="2.5" fill="#9ca3af"/>
-  <rect x="408.7" y="131.3" width="21.3" height="194.7" rx="2.5" fill="#d97706"/>
+  <rect x="360.0" y="245.7" width="15.2" height="80.3" rx="2.5" fill="#2563eb"/>
+  <rect x="378.2" y="246.9" width="15.2" height="79.1" rx="2.5" fill="#d97706"/>
+  <rect x="396.5" y="170.0" width="15.2" height="156.0" rx="2.5" fill="#9ca3af"/>
+  <rect x="414.8" y="131.3" width="15.2" height="194.7" rx="2.5" fill="#0d9488"/>
   <text x="395.0" y="344" text-anchor="middle" class="lblb">SHAKE-128f</text>
-  <text x="88.7" y="307.3" text-anchor="middle" class="val">29</text>
-  <text x="182.7" y="271.2" text-anchor="middle" class="val">77</text>
-  <text x="276.7" y="275.8" text-anchor="middle" class="val">68</text>
-  <text x="370.7" y="240.7" text-anchor="middle" class="val">176</text>
+  <text x="85.6" y="307.3" text-anchor="middle" class="val">29</text>
+  <text x="179.6" y="271.2" text-anchor="middle" class="val">77</text>
+  <text x="273.6" y="275.8" text-anchor="middle" class="val">68</text>
+  <text x="367.6" y="240.7" text-anchor="middle" class="val">176</text>
   <text x="472" y="82" class="pt">Distinct-Key Batch Verify (k sigs/s, higher is better)</text>
   <rect x="472.0" y="94" width="9" height="9" rx="2" fill="#2563eb"/>
   <text x="485.0" y="102" class="leg">mach205 ROCm GPU</text>

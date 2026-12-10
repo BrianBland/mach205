@@ -316,7 +316,7 @@ def generate_all() -> None:
         ("mach205 CPU", "mach_cpu"),
         ("mach205 Safe Portable", "mach_port"),
         ("rust-pq 0.2.0", "rustpq"),
-        ("fastslhdsa 0.1.0 (hardened)", "fastslh"),
+        ("fastslhdsa 0.1.0 (unhardened)", "fastslh"),
         ("OpenSSL / slh-dsa / fips205", "other"),
     ]
     m4_sha2_128s = [
@@ -324,15 +324,16 @@ def generate_all() -> None:
         ("mach205 GPU stateless", 0.953, "mach_gpu", True),
         ("rust-pq Metal GPU", 1.38, "rustpq", False),
         ("mach205 CPU 14T", 2.93, "mach_cpu", True),
+        ("fastslhdsa 10T +d2", 3.01, "fastslh", False),
+        ("fastslhdsa 14T stateless", 3.65, "fastslh", False),
         ("rust-pq CPU 14T", 3.73, "rustpq", False),
         ("mach205 Portable 14T", 10.73, "mach_port", False),
-        ("fastslhdsa 14T (hardened)", 18.35, "fastslh", False),
         ("mach205 CPU 1T", 31.0, "mach_cpu", True),
+        ("fastslhdsa 1T", 35.39, "fastslh", False),
         ("rust-pq CPU 1T", 35.53, "rustpq", False),
         ("slh-dsa 0.2.0 (1T)", 70.1, "other", False),
         ("OpenSSL 4.1.1 (1T)", 72.44, "other", False),
         ("mach205 Portable 1T", 103.9, "mach_port", False),
-        ("fastslhdsa 1T (hardened)", 131.4, "fastslh", False),
         ("fips205 0.5.0 (1T)", 131.5, "other", False),
     ]
     m4_shake_128s = [
@@ -340,15 +341,16 @@ def generate_all() -> None:
         ("mach205 GPU stateless", 2.44, "mach_gpu", True),
         ("rust-pq Metal GPU", 4.46, "rustpq", False),
         ("mach205 CPU 14T", 12.2, "mach_cpu", True),
+        ("fastslhdsa 14T +d2", 13.98, "fastslh", False),
+        ("fastslhdsa 14T stateless", 15.14, "fastslh", False),
         ("mach205 Portable 14T", 15.42, "mach_port", False),
         ("rust-pq CPU 14T", 16.64, "rustpq", False),
-        ("fastslhdsa 14T (hardened)", 40.44, "fastslh", False),
         ("rust-pq CPU 1T", 123.4, "rustpq", False),
         ("mach205 CPU 1T", 124.4, "mach_cpu", True),
+        ("fastslhdsa 1T", 140.4, "fastslh", False),
         ("mach205 Portable 1T", 151.7, "mach_port", False),
         ("slh-dsa 0.2.0 (1T)", 301.6, "other", False),
         ("OpenSSL 4.1.1 (1T)", 382.1, "other", False),
-        ("fastslhdsa 1T (hardened)", 390.6, "fastslh", False),
         ("fips205 0.5.0 (1T)", 711.7, "other", False),
     ]
 
@@ -357,7 +359,7 @@ def generate_all() -> None:
     m4_v_1t = [
         ("mach205", "mach_gpu", [35.0, 104.0, 129.0, 355.0]),
         ("rust-pq", "rustpq", [42.4, 115.0, 168.4, 536.3]),
-        ("fastslhdsa", "fastslh", [57.0, 161.0, 195.0, 641.0]),
+        ("fastslhdsa", "fastslh", [39.7, 114.4, 146.8, 443.9]),
         ("slh-dsa", "other", [65.2, 202.8, 297.4, 864.5]),
         ("OpenSSL", "mach_port", [76.0, 203.0, 336.0, 1472.0]),
     ]
@@ -372,14 +374,18 @@ def generate_all() -> None:
     z5_sign_legend = [
         ("mach205 ROCm GPU+CPU", "mach_gpu"),
         ("mach205 Zen 5 AVX-512", "mach_cpu"),
+        ("fastslhdsa 0.1.0 (unhardened)", "fastslh"),
         ("slh-dsa / fips205 (1T)", "other"),
     ]
     z5_sha2_128s = [
         ("mach205 ROCm +d2", 0.371, "mach_gpu", True),
         ("mach205 ROCm +top", 0.440, "mach_gpu", True),
         ("mach205 ROCm stateless", 0.490, "mach_gpu", True),
+        ("fastslhdsa 28T +d2", 0.743, "fastslh", False),
         ("mach205 CPU 28T +top", 0.842, "mach_cpu", True),
         ("mach205 CPU 28T stateless", 0.939, "mach_cpu", True),
+        ("fastslhdsa 28T stateless", 0.990, "fastslh", False),
+        ("fastslhdsa 1T", 12.94, "fastslh", False),
         ("mach205 CPU 1T AVX-512", 14.49, "mach_cpu", True),
         ("slh-dsa 0.2.0 (1T)", 111.5, "other", False),
         ("fips205 0.5.0 (1T)", 193.6, "other", False),
@@ -388,8 +394,11 @@ def generate_all() -> None:
         ("mach205 ROCm +d2", 1.166, "mach_gpu", True),
         ("mach205 ROCm +top", 1.344, "mach_gpu", True),
         ("mach205 ROCm stateless", 1.537, "mach_gpu", True),
+        ("fastslhdsa 28T +d2", 2.300, "fastslh", False),
         ("mach205 CPU 28T +top", 2.734, "mach_cpu", True),
+        ("fastslhdsa 28T stateless", 3.073, "fastslh", False),
         ("mach205 CPU 28T stateless", 3.148, "mach_cpu", True),
+        ("fastslhdsa 1T", 45.57, "fastslh", False),
         ("mach205 CPU 1T AVX-512", 46.96, "mach_cpu", True),
         ("slh-dsa 0.2.0 (1T)", 524.4, "other", False),
         ("fips205 0.5.0 (1T)", 1037.4, "other", False),
@@ -398,8 +407,9 @@ def generate_all() -> None:
     # 4. AMD Strix Halo Zen 5 + Radeon 8060S — Verify (1T latency & Distinct-Key Batch Verify)
     z5_v_1t = [
         ("mach205 1T", "mach_gpu", [29.0, 77.0, 68.0, 176.0]),
+        ("fastslhdsa 1T", "fastslh", [26.5, 64.3, 65.4, 170.1]),
         ("slh-dsa 1T", "other", [130.6, 361.3, 488.8, 1362.7]),
-        ("fips205 1T", "fastslh", [199.4, 556.3, 1389.8, 3888.4]),
+        ("fips205 1T", "mach_port", [199.4, 556.3, 1389.8, 3888.4]),
     ]
     z5_v_batch = [
         ("mach205 ROCm GPU", "mach_gpu", [1285.4, 369.3, 549.6, 169.4]),
@@ -411,7 +421,7 @@ def generate_all() -> None:
         (OUT / f"m4-sign-128s-{theme}.svg").write_text(
             render_dual_log_hbar(
                 "Apple M4 Max — SLH-DSA-128s Signing Latency (lower is better)",
-                "Median ms (log scale). Measured head-to-head on M4 Max (10 P + 4 E cores, 32-core Metal GPU). fastslhdsa 0.1.0 includes default fault hardening (~2x).",
+                "Median ms (log scale). Measured head-to-head on M4 Max (10 P + 4 E cores, 32-core Metal GPU); fastslhdsa 0.1.0 built with -Dcpu=native (unhardened).",
                 m4_sign_legend,
                 "SLH-DSA-SHA2-128s (ms)",
                 m4_sha2_128s,
@@ -444,7 +454,7 @@ def generate_all() -> None:
         (OUT / f"zen5-sign-128s-{theme}.svg").write_text(
             render_dual_log_hbar(
                 "AMD Strix Halo Zen 5 + Radeon 8060S — SLH-DSA-128s Signing (lower is better)",
-                "Median ms (log scale). 16c/32t Zen 5 @ 5.19 GHz (AVX-512 + SHA-NI) + 40-CU gfx1151 ROCm GPU (performance profile).",
+                "Median ms (log scale). 16c/32t Zen 5 @ 5.19 GHz (AVX-512 + SHA-NI) + 40-CU gfx1151 ROCm GPU; fastslhdsa 0.1.0 built with -Dcpu=znver5 (unhardened).",
                 z5_sign_legend,
                 "SLH-DSA-SHA2-128s (ms)",
                 z5_sha2_128s,

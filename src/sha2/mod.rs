@@ -119,7 +119,7 @@ pub use aarch64::*;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 #[cfg(target_arch = "x86_64")]
-pub use x86_64::verify_16sigs_avx512;
+pub(crate) use x86_64::verify_16sigs_avx512;
 
 /// FIPS 205 `PRF_msg(SK.prf, opt_rand, M') = Trunc_16(HMAC-SHA-256(SK.prf, opt_rand || M'))`.
 pub fn prf_msg(sk_prf: &[u8; 16], opt_rand: &[u8; 16], ctx: &[u8], msg: &[u8]) -> [u8; 16] {

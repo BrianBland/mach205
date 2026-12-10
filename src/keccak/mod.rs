@@ -293,7 +293,7 @@ mod aarch64;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 #[cfg(target_arch = "x86_64")]
-pub use x86_64::verify_8sigs_avx512;
+pub(crate) use x86_64::verify_8sigs_avx512;
 
 #[cfg(test)]
 mod tests {

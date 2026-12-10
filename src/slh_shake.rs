@@ -1068,7 +1068,7 @@ pub fn verify_batch_shake<P: Sha2Cat1Params>(
     let mut results = vec![false; n];
     let res_ptr = results.as_mut_ptr() as usize;
     #[cfg(target_arch = "x86_64")]
-    if n >= 8 && std::is_x86_feature_detected!("avx512f") {
+    if n >= ((pool.num_threads() / 2).max(1) * 8) && std::is_x86_feature_detected!("avx512f") {
         let tiles = n / 8;
         let tail_start = tiles * 8;
         let tail_n = n - tail_start;

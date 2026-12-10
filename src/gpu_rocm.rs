@@ -309,13 +309,13 @@ impl HipApi {
                 ptr::null_mut(),
             )
         };
-        debug_assert_eq!(rc, 0, "hipModuleLaunchKernel failed: {rc}");
+        assert_eq!(rc, 0, "hipModuleLaunchKernel failed: {rc}");
     }
 
     #[inline(always)]
     fn sync(&self, stream: HipStream) {
         let rc = unsafe { (self.hip_stream_sync)(stream) };
-        debug_assert_eq!(rc, 0, "hipStreamSynchronize failed: {rc}");
+        assert_eq!(rc, 0, "hipStreamSynchronize failed: {rc}");
     }
 }
 
@@ -354,6 +354,8 @@ struct ShakeGpuParams {
     layer_trees: [u64; 24],
     layer_leaves: [u32; 24],
     rc_bi: [[u32; 2]; 24],
+    pk_seed_bi: [[u32; 2]; 2],
+    sk_seed_bi: [[u32; 2]; 2],
 }
 
 #[repr(C)]
@@ -568,6 +570,7 @@ unsafe impl<T: Send> Send for SyncSlice<T> {}
 // ============================================================================
 
 pub struct RocmSlhEngine {
+    lock: std::sync::Mutex<()>,
     api: HipApi,
     module: HipModule,
     stream: HipStream,
@@ -634,6 +637,7 @@ impl RocmSlhEngine {
         let buf_batch_auths = api.alloc_host(MAX_BATCH_CHUNK * 24 * 9 * 16)?;
 
         Ok(Self {
+            lock: std::sync::Mutex::new(()),
             api,
             module,
             stream,
@@ -667,6 +671,7 @@ impl RocmSlhEngine {
         opt_rand: Option<[u8; N]>,
         cached_top: Option<&CachedTopTree<P>>,
     ) -> Vec<u8> {
+        let _guard = self.lock.lock().unwrap();
         let opt = opt_rand.unwrap_or(sk.pk_seed);
         let r = prf_msg(&sk.sk_prf, &opt, ctx, msg);
         let mut digest_buf = [0u8; 34];
@@ -901,6 +906,7 @@ impl RocmSlhEngine {
         opt_rand: Option<[u8; N]>,
         cache: &CachedHypertree<P>,
     ) -> Vec<u8> {
+        let _guard = self.lock.lock().unwrap();
         let opt = opt_rand.unwrap_or(sk.pk_seed);
         let r = prf_msg(&sk.sk_prf, &opt, ctx, msg);
         let mut digest_buf = [0u8; 34];
@@ -1111,11 +1117,29 @@ impl RocmSlhEngine {
         msgs: &[&[u8]],
         cached_top: Option<&CachedTopTree<P>>,
     ) -> Vec<Vec<u8>> {
+        let _guard = self.lock.lock().unwrap();
         let mut all_sigs = Vec::with_capacity(msgs.len());
-        let active_layers = if cached_top.is_some() { P::D - 1 } else { P::D };
+        let base_active = if cached_top.is_some() { P::D - 1 } else { P::D };
 
         for chunk in msgs.chunks(MAX_BATCH_CHUNK) {
             let b = chunk.len();
+            // Stateless top-tree deduplication: all `b` signatures under the same `sk` share
+            // the exact same top XMSS tree (`layer = D - 1, tree = 0`). Building it once inside
+            // this timed call eliminates `b - 1` duplicate 512-leaf tree builds with zero persistent state!
+            let dedup_top = cached_top.is_none() && b >= 2 && P::XMSS_LEAVES == 512;
+            let effective_active = if dedup_top { P::D - 1 } else { base_active };
+            let cpu_offload_layers = if P::XMSS_LEAVES == 512 && effective_active >= 4 && pool.num_threads() >= 12 {
+                let default_cl = if effective_active >= 6 { 2 } else { 1 };
+                std::env::var("MACH205_ROCM_BATCH_CPU_LAYERS")
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(default_cl)
+                    .min(effective_active.saturating_sub(1))
+            } else {
+                0
+            };
+            let gpu_layers = effective_active - cpu_offload_layers;
+
             let mut rs = Vec::with_capacity(b);
             let mut parsed = Vec::with_capacity(b);
             let params_dst = self.buf_batch_params as *mut SlhGpuParams;
@@ -1129,40 +1153,54 @@ impl RocmSlhEngine {
                     digest_buf.copy_from_slice(&h_msg::<34>(&r, &sk.pk_seed, &sk.pk_root, ctx, msg));
                 }
                 let p_arr = parse_digest_arrays::<P>(&digest_buf[..P::M]);
-                let gp = build_sha2_gpu_params::<P>(sk, active_layers, b, p_arr.3, p_arr.4);
-                unsafe { ptr::write(params_dst.add(bi), gp); }
+                if gpu_layers > 0 {
+                    let gp = build_sha2_gpu_params::<P>(sk, gpu_layers, b, p_arr.3, p_arr.4);
+                    unsafe { ptr::write(params_dst.add(bi), gp); }
+                }
                 rs.push(r);
                 parsed.push(p_arr);
             }
 
-            let per_sig_leaves = (active_layers * P::XMSS_LEAVES) as u32;
-            let total_leaves = (b as u32) * per_sig_leaves;
-            let total_chains = total_leaves * 35;
-            let mut a1 = [self.buf_batch_params, self.buf_k, self.buf_batch_wots_ends];
-            let mut a2 = [self.buf_batch_params, self.buf_k, self.buf_batch_wots_ends, self.buf_batch_leaves];
-            let mut a3 = [
-                self.buf_batch_params, self.buf_k, self.buf_batch_leaves, self.buf_batch_roots, self.buf_batch_auths,
-            ];
-            let tg_merkle = (P::XMSS_LEAVES / 2).clamp(32, 256) as u32;
-            unsafe {
-                self.api.launch_1d(self.fn_chains, total_chains.div_ceil(64), 64, self.stream, &mut a1);
-                self.api.launch_1d(self.fn_tl, total_leaves.div_ceil(64), 64, self.stream, &mut a2);
-                self.api.launch_1d(self.fn_merkle, (b * active_layers) as u32, tg_merkle, self.stream, &mut a3);
+            if gpu_layers > 0 {
+                let per_sig_leaves = (gpu_layers * P::XMSS_LEAVES) as u32;
+                let total_leaves = (b as u32) * per_sig_leaves;
+                let total_chains = total_leaves * 35;
+                let mut a1 = [self.buf_batch_params, self.buf_k, self.buf_batch_wots_ends];
+                let mut a2 = [self.buf_batch_params, self.buf_k, self.buf_batch_wots_ends, self.buf_batch_leaves];
+                let mut a3 = [
+                    self.buf_batch_params, self.buf_k, self.buf_batch_leaves, self.buf_batch_roots, self.buf_batch_auths,
+                ];
+                let tg_merkle = (P::XMSS_LEAVES / 2).clamp(32, 256) as u32;
+                unsafe {
+                    self.api.launch_1d(self.fn_chains, total_chains.div_ceil(64), 64, self.stream, &mut a1);
+                    self.api.launch_1d(self.fn_tl, total_leaves.div_ceil(64), 64, self.stream, &mut a2);
+                    self.api.launch_1d(self.fn_merkle, (b * gpu_layers) as u32, tg_merkle, self.stream, &mut a3);
+                }
             }
 
             let mut fors_sks = vec![[0u32; 4]; b * P::K];
             let mut fors_auths = vec![[0u32; 4]; b * P::K * P::A];
             let mut fors_roots = vec![[0u32; 4]; b * P::K];
             let mut wots_tables = vec![[[[0u32; 4]; 16]; LEN]; b * P::D];
+            let mut cpu_leaves = vec![[0u32; 4]; b * cpu_offload_layers * P::XMSS_LEAVES];
+            let mut shared_top_leaves = if dedup_top { vec![[0u32; 4]; P::XMSS_LEAVES] } else { Vec::new() };
 
             let fors_sks_p = SyncSlice(fors_sks.as_mut_ptr());
             let fors_auths_p = SyncSlice(fors_auths.as_mut_ptr());
             let fors_roots_p = SyncSlice(fors_roots.as_mut_ptr());
             let wots_tables_p = SyncSlice(wots_tables.as_mut_ptr());
+            let cpu_leaves_p = SyncSlice(cpu_leaves.as_mut_ptr());
+            let top_leaves_p = SyncSlice(shared_top_leaves.as_mut_ptr());
 
+            let groups_per_layer = P::XMSS_LEAVES / 16;
             let total_fors = b * P::K;
-            let total_wots = b * (P::D - 1);
-            pool.run_tasks(total_fors + total_wots, &|tid| {
+            let total_offload_groups = b * cpu_offload_layers * groups_per_layer;
+            let top_groups = if dedup_top { groups_per_layer } else { 0 };
+            // WOTS chain tables needed for GPU layers 1..gpu_layers plus layer D-1 (when cached/deduped)
+            let wots_layers_per_sig = gpu_layers.saturating_sub(1) + usize::from(effective_active < P::D);
+            let total_wots = b * wots_layers_per_sig;
+
+            pool.run_tasks(total_fors + total_offload_groups + top_groups + total_wots, &|tid| {
                 if tid < total_fors {
                     let bi = tid / P::K;
                     let t = tid % P::K;
@@ -1180,37 +1218,116 @@ impl RocmSlhEngine {
                             *dst.add(k) = auth[k];
                         }
                     }
+                } else if tid < total_fors + total_offload_groups {
+                    let og = tid - total_fors;
+                    let tree_idx = og / groups_per_layer;
+                    let base_leaf = (og % groups_per_layer) * 16;
+                    let bi = tree_idx / cpu_offload_layers;
+                    let off_i = tree_idx % cpu_offload_layers;
+                    let j = gpu_layers + off_i;
+                    let (_, _, _, ref lt, ref ll) = parsed[bi];
+                    let leaf_j = ll[j] as usize;
+                    let res = if leaf_j >= base_leaf && leaf_j < base_leaf + 16 {
+                        let tbl = unsafe { &mut *wots_tables_p.ptr().add(bi * P::D + j) };
+                        sk.midstate.wots_pkgen_16leaves(sk.sk_seed, j as u8, lt[j], base_leaf as u32, Some((leaf_j - base_leaf, tbl)))
+                    } else {
+                        sk.midstate.wots_pkgen_16leaves(sk.sk_seed, j as u8, lt[j], base_leaf as u32, None)
+                    };
+                    unsafe {
+                        let dst = cpu_leaves_p.ptr().add((bi * cpu_offload_layers + off_i) * P::XMSS_LEAVES + base_leaf);
+                        for l in 0..16 {
+                            *dst.add(l) = res[l];
+                        }
+                    }
+                } else if tid < total_fors + total_offload_groups + top_groups {
+                    let g = tid - total_fors - total_offload_groups;
+                    let base_leaf = g * 16;
+                    let res = sk.midstate.wots_pkgen_16leaves(sk.sk_seed, (P::D - 1) as u8, 0, base_leaf as u32, None);
+                    unsafe {
+                        let dst = top_leaves_p.ptr().add(base_leaf);
+                        for l in 0..16 {
+                            *dst.add(l) = res[l];
+                        }
+                    }
                 } else {
-                    let wi = tid - total_fors;
-                    let bi = wi / (P::D - 1);
-                    let j = (wi % (P::D - 1)) + 1;
+                    let wi = tid - total_fors - total_offload_groups - top_groups;
+                    let bi = wi / wots_layers_per_sig;
+                    let wl = wi % wots_layers_per_sig;
+                    let j = if wl < gpu_layers.saturating_sub(1) { wl + 1 } else { P::D - 1 };
                     let (_, _, _, ref lt, ref ll) = parsed[bi];
                     let tbl = sk.midstate.wots_chain_table(sk.sk_seed, j as u8, lt[j], ll[j]);
                     unsafe { *wots_tables_p.ptr().add(bi * P::D + j) = tbl; }
                 }
             });
 
+            // Reduce CPU-offloaded XMSS trees + shared top tree + FORS roots / WOTS0 in parallel!
+            let mut cpu_roots = vec![[0u32; 4]; b * cpu_offload_layers];
+            let mut cpu_auths = vec![[0u32; 4]; b * cpu_offload_layers * P::HP];
             let mut pk_fors_arr = vec![[0u32; 4]; b];
             let mut wots0_arr = vec![[[0u32; 4]; LEN]; b];
+            let mut shared_top_levels: Vec<Vec<[u32; 4]>> = Vec::new();
+            if dedup_top {
+                let m0_top = adrs_m0((P::D - 1) as u8, 0, ADRS_TREE, 0);
+                let mut cur = shared_top_leaves;
+                for h in 1..=P::HP {
+                    let next_len = cur.len() / 2;
+                    let mut next = vec![[0u32; 4]; next_len];
+                    for p in 0..next_len {
+                        next[p] = sk.midstate.hash_h(m0_top, h as u32, p as u32, cur[2 * p], cur[2 * p + 1]);
+                    }
+                    shared_top_levels.push(cur);
+                    cur = next;
+                }
+            }
+
+            let cpu_roots_p = SyncSlice(cpu_roots.as_mut_ptr());
+            let cpu_auths_p = SyncSlice(cpu_auths.as_mut_ptr());
             let pk_fors_p = SyncSlice(pk_fors_arr.as_mut_ptr());
             let wots0_p = SyncSlice(wots0_arr.as_mut_ptr());
-            pool.run_tasks(b, &|bi| {
-                let (idx_tree, idx_leaf, _, ref lt, ref ll) = parsed[bi];
-                let pk_f = sk.midstate.hash_tl_nodes(
-                    adrs_c_bytes(0, idx_tree, ADRS_FORS_ROOTS, idx_leaf, 0, 0),
-                    &fors_roots[bi * P::K..(bi + 1) * P::K],
-                );
-                let w0 = wots_sign_node(&sk.midstate, sk.sk_seed, pk_f, 0, lt[0], ll[0]);
-                unsafe {
-                    *pk_fors_p.ptr().add(bi) = pk_f;
-                    *wots0_p.ptr().add(bi) = w0;
+            let total_cpu_trees = b * cpu_offload_layers;
+            pool.run_tasks(b + total_cpu_trees, &|tid| {
+                if tid < b {
+                    let bi = tid;
+                    let (idx_tree, idx_leaf, _, ref lt, ref ll) = parsed[bi];
+                    let pk_f = sk.midstate.hash_tl_nodes(
+                        adrs_c_bytes(0, idx_tree, ADRS_FORS_ROOTS, idx_leaf, 0, 0),
+                        &fors_roots[bi * P::K..(bi + 1) * P::K],
+                    );
+                    let w0 = wots_sign_node(&sk.midstate, sk.sk_seed, pk_f, 0, lt[0], ll[0]);
+                    unsafe {
+                        *pk_fors_p.ptr().add(bi) = pk_f;
+                        *wots0_p.ptr().add(bi) = w0;
+                    }
+                } else {
+                    let t = tid - b;
+                    let bi = t / cpu_offload_layers;
+                    let off_i = t % cpu_offload_layers;
+                    let j = gpu_layers + off_i;
+                    let (_, _, _, ref lt, ref ll) = parsed[bi];
+                    let m0_t = adrs_m0(j as u8, lt[j], ADRS_TREE, 0);
+                    let start = t * P::XMSS_LEAVES;
+                    let mut lvl = cpu_leaves[start..start + P::XMSS_LEAVES].to_vec();
+                    let mut idx = ll[j] as usize;
+                    for h in 1..=P::HP {
+                        unsafe { *cpu_auths_p.ptr().add(t * P::HP + (h - 1)) = lvl[idx ^ 1]; }
+                        let next_len = lvl.len() / 2;
+                        let mut next = vec![[0u32; 4]; next_len];
+                        for p in 0..next_len {
+                            next[p] = sk.midstate.hash_h(m0_t, h as u32, p as u32, lvl[2 * p], lvl[2 * p + 1]);
+                        }
+                        lvl = next;
+                        idx >>= 1;
+                    }
+                    unsafe { *cpu_roots_p.ptr().add(t) = lvl[0]; }
                 }
             });
 
-            self.api.sync(self.stream);
+            if gpu_layers > 0 {
+                self.api.sync(self.stream);
+            }
 
-            let gpu_roots = unsafe { core::slice::from_raw_parts(self.buf_batch_roots as *const [u32; 4], b * active_layers) };
-            let gpu_auths = unsafe { core::slice::from_raw_parts(self.buf_batch_auths as *const [u32; 4], b * active_layers * P::HP) };
+            let gpu_roots = unsafe { core::slice::from_raw_parts(self.buf_batch_roots as *const [u32; 4], b * gpu_layers) };
+            let gpu_auths = unsafe { core::slice::from_raw_parts(self.buf_batch_auths as *const [u32; 4], b * gpu_layers * P::HP) };
 
             for bi in 0..b {
                 let (_, _, _, _, ref ll) = parsed[bi];
@@ -1224,7 +1341,7 @@ impl RocmSlhEngine {
                 }
                 let mut cur_msg = pk_fors_arr[bi];
                 for j in 0..P::D {
-                    if j == 0 {
+                    if j == 0 && gpu_layers > 0 {
                         for n in wots0_arr[bi] {
                             sig.extend_from_slice(&node_to_bytes(n));
                         }
@@ -1235,17 +1352,29 @@ impl RocmSlhEngine {
                             sig.extend_from_slice(&node_to_bytes(tbl[c][lens[c] as usize]));
                         }
                     }
-                    if j < active_layers {
-                        let abase = (bi * active_layers + j) * P::HP;
+                    if j < gpu_layers {
+                        let abase = (bi * gpu_layers + j) * P::HP;
                         for k in 0..P::HP {
                             sig.extend_from_slice(&node_to_bytes(gpu_auths[abase + k]));
                         }
-                        cur_msg = gpu_roots[bi * active_layers + j];
-                    } else {
-                        let top = cached_top.unwrap();
+                        cur_msg = gpu_roots[bi * gpu_layers + j];
+                    } else if j < effective_active {
+                        let t = bi * cpu_offload_layers + (j - gpu_layers);
+                        for k in 0..P::HP {
+                            sig.extend_from_slice(&node_to_bytes(cpu_auths[t * P::HP + k]));
+                        }
+                        cur_msg = cpu_roots[t];
+                    } else if let Some(top) = cached_top {
                         let auth = top.auth_path(ll[j]);
                         for k in 0..P::HP {
                             sig.extend_from_slice(&node_to_bytes(auth[k]));
+                        }
+                        cur_msg = bytes_to_node(&sk.pk_root);
+                    } else {
+                        let mut idx = ll[j] as usize;
+                        for h in 0..P::HP {
+                            sig.extend_from_slice(&node_to_bytes(shared_top_levels[h][idx ^ 1]));
+                            idx >>= 1;
                         }
                         cur_msg = bytes_to_node(&sk.pk_root);
                     }
@@ -1263,6 +1392,7 @@ impl RocmSlhEngine {
 // ============================================================================
 
 pub struct RocmShakeEngine {
+    lock: std::sync::Mutex<()>,
     api: HipApi,
     module: HipModule,
     stream: HipStream,
@@ -1329,6 +1459,7 @@ impl RocmShakeEngine {
         let buf_batch_auths = api.alloc_host(MAX_BATCH_CHUNK * 24 * 9 * 16)?;
 
         Ok(Self {
+            lock: std::sync::Mutex::new(()),
             api,
             module,
             stream,
@@ -1362,6 +1493,7 @@ impl RocmShakeEngine {
         opt_rand: Option<[u8; N]>,
         cache: Option<&CachedHypertreeShake<P>>,
     ) -> Vec<u8> {
+        let _guard = self.lock.lock().unwrap();
         let opt = opt_rand.unwrap_or(sk.pk_seed);
         let r = prf_msg_shake(&sk.sk_prf, &opt, ctx, msg);
         let mut digest_buf = [0u8; 34];
@@ -1403,6 +1535,8 @@ impl RocmShakeEngine {
                 layer_trees,
                 layer_leaves,
                 rc_bi: KECCAK_RC_BI,
+                pk_seed_bi: [to_bi_u64(sk.ctx.pk_seed[0]), to_bi_u64(sk.ctx.pk_seed[1])],
+                sk_seed_bi: [to_bi_u64(sk.sk_seed[0]), to_bi_u64(sk.sk_seed[1])],
             };
             unsafe { ptr::write(self.buf_params as *mut ShakeGpuParams, gp); }
             let total_leaves = (gpu_layers * P::XMSS_LEAVES) as u32;
@@ -1589,12 +1723,29 @@ impl RocmShakeEngine {
         msgs: &[&[u8]],
         cache: Option<&CachedHypertreeShake<P>>,
     ) -> Vec<Vec<u8>> {
+        let _guard = self.lock.lock().unwrap();
         let mut all_sigs = Vec::with_capacity(msgs.len());
         let cache_depth = cache.map(|c| c.depth()).unwrap_or(0);
-        let active_layers = P::D - cache_depth;
+        let base_active = P::D - cache_depth;
+        let pk_bi = [to_bi_u64(sk.ctx.pk_seed[0]), to_bi_u64(sk.ctx.pk_seed[1])];
+        let sk_bi = [to_bi_u64(sk.sk_seed[0]), to_bi_u64(sk.sk_seed[1])];
 
         for chunk in msgs.chunks(MAX_BATCH_CHUNK) {
             let b = chunk.len();
+            let dedup_top = cache.is_none() && b >= 2 && P::XMSS_LEAVES == 512;
+            let effective_active = if dedup_top { P::D - 1 } else { base_active };
+            let cpu_offload_layers = if P::XMSS_LEAVES == 512 && effective_active >= 4 && pool.num_threads() >= 12 {
+                let default_cl = if effective_active >= 6 { 2 } else { 1 };
+                std::env::var("MACH205_ROCM_SHAKE_BATCH_CPU_LAYERS")
+                    .ok()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(default_cl)
+                    .min(effective_active.saturating_sub(1))
+            } else {
+                0
+            };
+            let gpu_layers = effective_active - cpu_offload_layers;
+
             let mut rs = Vec::with_capacity(b);
             let mut parsed = Vec::with_capacity(b);
             let params_dst = self.buf_batch_params as *mut ShakeGpuParams;
@@ -1608,50 +1759,65 @@ impl RocmShakeEngine {
                     digest_buf.copy_from_slice(&h_msg_shake::<34>(&r, &sk.pk_seed, &sk.pk_root, ctx, msg));
                 }
                 let p_arr = parse_digest_arrays::<P>(&digest_buf[..P::M]);
-                let gp = ShakeGpuParams {
-                    pk_seed: sk.ctx.pk_seed,
-                    sk_seed: sk.sk_seed,
-                    xmss_leaves: P::XMSS_LEAVES as u32,
-                    active_layers: active_layers as u32,
-                    hp: P::HP as u32,
-                    batch_size: b as u32,
-                    layer_trees: p_arr.3,
-                    layer_leaves: p_arr.4,
-                    rc_bi: KECCAK_RC_BI,
-                };
-                unsafe { ptr::write(params_dst.add(bi), gp); }
+                if gpu_layers > 0 {
+                    let gp = ShakeGpuParams {
+                        pk_seed: sk.ctx.pk_seed,
+                        sk_seed: sk.sk_seed,
+                        xmss_leaves: P::XMSS_LEAVES as u32,
+                        active_layers: gpu_layers as u32,
+                        hp: P::HP as u32,
+                        batch_size: b as u32,
+                        layer_trees: p_arr.3,
+                        layer_leaves: p_arr.4,
+                        rc_bi: KECCAK_RC_BI,
+                        pk_seed_bi: pk_bi,
+                        sk_seed_bi: sk_bi,
+                    };
+                    unsafe { ptr::write(params_dst.add(bi), gp); }
+                }
                 rs.push(r);
                 parsed.push(p_arr);
             }
 
-            let per_sig_leaves = (active_layers * P::XMSS_LEAVES) as u32;
-            let total_leaves = (b as u32) * per_sig_leaves;
-            let total_chains = total_leaves * 35;
-            let mut a1 = [self.buf_batch_params, self.buf_rc, self.buf_batch_wots_ends];
-            let mut a2 = [self.buf_batch_params, self.buf_rc, self.buf_batch_wots_ends, self.buf_batch_leaves];
-            let mut a3 = [
-                self.buf_batch_params, self.buf_rc, self.buf_batch_leaves, self.buf_batch_roots, self.buf_batch_auths,
-            ];
-            let tg_merkle = (P::XMSS_LEAVES / 2).clamp(32, 256) as u32;
-            unsafe {
-                self.api.launch_1d(self.fn_chains, total_chains.div_ceil(64), 64, self.stream, &mut a1);
-                self.api.launch_1d(self.fn_tl, total_leaves.div_ceil(64), 64, self.stream, &mut a2);
-                self.api.launch_1d(self.fn_merkle, (b * active_layers) as u32, tg_merkle, self.stream, &mut a3);
+            if gpu_layers > 0 {
+                let per_sig_leaves = (gpu_layers * P::XMSS_LEAVES) as u32;
+                let total_leaves = (b as u32) * per_sig_leaves;
+                let total_chains = total_leaves * 35;
+                let mut a1 = [self.buf_batch_params, self.buf_rc, self.buf_batch_wots_ends];
+                let mut a2 = [self.buf_batch_params, self.buf_rc, self.buf_batch_wots_ends, self.buf_batch_leaves];
+                let mut a3 = [
+                    self.buf_batch_params, self.buf_rc, self.buf_batch_leaves, self.buf_batch_roots, self.buf_batch_auths,
+                ];
+                let tg_merkle = (P::XMSS_LEAVES / 2).clamp(32, 256) as u32;
+                unsafe {
+                    self.api.launch_1d(self.fn_chains, total_chains.div_ceil(64), 64, self.stream, &mut a1);
+                    self.api.launch_1d(self.fn_tl, total_leaves.div_ceil(64), 64, self.stream, &mut a2);
+                    self.api.launch_1d(self.fn_merkle, (b * gpu_layers) as u32, tg_merkle, self.stream, &mut a3);
+                }
             }
 
             let mut fors_sks = vec![[0u64; 2]; b * P::K];
             let mut fors_auths = vec![[0u64; 2]; b * P::K * P::A];
             let mut fors_roots = vec![[0u64; 2]; b * P::K];
             let mut wots_tables = vec![[[[0u64; 2]; 16]; LEN]; b * P::D];
+            let mut cpu_leaves = vec![[0u64; 2]; b * cpu_offload_layers * P::XMSS_LEAVES];
+            let mut shared_top_leaves = if dedup_top { vec![[0u64; 2]; P::XMSS_LEAVES] } else { Vec::new() };
 
             let fors_sks_p = SyncSlice(fors_sks.as_mut_ptr());
             let fors_auths_p = SyncSlice(fors_auths.as_mut_ptr());
             let fors_roots_p = SyncSlice(fors_roots.as_mut_ptr());
             let wots_tables_p = SyncSlice(wots_tables.as_mut_ptr());
+            let cpu_leaves_p = SyncSlice(cpu_leaves.as_mut_ptr());
+            let top_leaves_p = SyncSlice(shared_top_leaves.as_mut_ptr());
 
+            let groups_per_layer = P::XMSS_LEAVES / 8;
             let total_fors = b * P::K;
-            let total_wots = b * (P::D - 1);
-            pool.run_tasks(total_fors + total_wots, &|tid| {
+            let total_offload_groups = b * cpu_offload_layers * groups_per_layer;
+            let top_groups = if dedup_top { groups_per_layer } else { 0 };
+            let wots_layers_per_sig = gpu_layers.saturating_sub(1) + (P::D - effective_active);
+            let total_wots = b * wots_layers_per_sig;
+
+            pool.run_tasks(total_fors + total_offload_groups + top_groups + total_wots, &|tid| {
                 if tid < total_fors {
                     let bi = tid / P::K;
                     let t = tid % P::K;
@@ -1669,38 +1835,122 @@ impl RocmShakeEngine {
                             *dst.add(k) = auth[k];
                         }
                     }
+                } else if tid < total_fors + total_offload_groups {
+                    let og = tid - total_fors;
+                    let tree_idx = og / groups_per_layer;
+                    let base_leaf = (og % groups_per_layer) * 8;
+                    let bi = tree_idx / cpu_offload_layers;
+                    let off_i = tree_idx % cpu_offload_layers;
+                    let j = gpu_layers + off_i;
+                    let (_, _, _, ref lt, ref ll) = parsed[bi];
+                    let leaf_j = ll[j] as usize;
+                    let res = if leaf_j >= base_leaf && leaf_j < base_leaf + 8 {
+                        let tbl = unsafe { &mut *wots_tables_p.ptr().add(bi * P::D + j) };
+                        sk.ctx.wots_pkgen_8leaves(sk.sk_seed, j as u8, lt[j], base_leaf as u32, Some((leaf_j - base_leaf, tbl)))
+                    } else {
+                        sk.ctx.wots_pkgen_8leaves(sk.sk_seed, j as u8, lt[j], base_leaf as u32, None)
+                    };
+                    unsafe {
+                        let dst = cpu_leaves_p.ptr().add((bi * cpu_offload_layers + off_i) * P::XMSS_LEAVES + base_leaf);
+                        for l in 0..8 {
+                            *dst.add(l) = res[l];
+                        }
+                    }
+                } else if tid < total_fors + total_offload_groups + top_groups {
+                    let g = tid - total_fors - total_offload_groups;
+                    let base_leaf = g * 8;
+                    let res = sk.ctx.wots_pkgen_8leaves(sk.sk_seed, (P::D - 1) as u8, 0, base_leaf as u32, None);
+                    unsafe {
+                        let dst = top_leaves_p.ptr().add(base_leaf);
+                        for l in 0..8 {
+                            *dst.add(l) = res[l];
+                        }
+                    }
                 } else {
-                    let wi = tid - total_fors;
-                    let bi = wi / (P::D - 1);
-                    let j = (wi % (P::D - 1)) + 1;
+                    let wi = tid - total_fors - total_offload_groups - top_groups;
+                    let bi = wi / wots_layers_per_sig;
+                    let wl = wi % wots_layers_per_sig;
+                    let j = if wl < gpu_layers.saturating_sub(1) {
+                        wl + 1
+                    } else {
+                        effective_active + (wl - gpu_layers.saturating_sub(1))
+                    };
                     let (_, _, _, ref lt, ref ll) = parsed[bi];
                     let tbl = sk.ctx.wots_chain_table(sk.sk_seed, j as u8, lt[j], ll[j]);
                     unsafe { *wots_tables_p.ptr().add(bi * P::D + j) = tbl; }
                 }
             });
 
+            let mut cpu_roots = vec![[0u64; 2]; b * cpu_offload_layers];
+            let mut cpu_auths = vec![[0u64; 2]; b * cpu_offload_layers * P::HP];
             let mut pk_fors_arr = vec![[0u64; 2]; b];
             let mut wots0_arr = vec![[[0u64; 2]; LEN]; b];
+            let mut shared_top_levels: Vec<Vec<[u64; 2]>> = Vec::new();
+            if dedup_top {
+                let at = shake_adrs_lanes((P::D - 1) as u8, 0, ADRS_TREE, 0, 0, 0);
+                let adrs02 = [at[0], at[1], at[2]];
+                let mut cur = shared_top_leaves;
+                for h in 1..=P::HP {
+                    let next_len = cur.len() / 2;
+                    let mut next = vec![[0u64; 2]; next_len];
+                    for p in 0..next_len {
+                        next[p] = sk.ctx.hash_h(adrs02, h as u32, p as u32, cur[2 * p], cur[2 * p + 1]);
+                    }
+                    shared_top_levels.push(cur);
+                    cur = next;
+                }
+            }
+
+            let cpu_roots_p = SyncSlice(cpu_roots.as_mut_ptr());
+            let cpu_auths_p = SyncSlice(cpu_auths.as_mut_ptr());
             let pk_fors_p = SyncSlice(pk_fors_arr.as_mut_ptr());
             let wots0_p = SyncSlice(wots0_arr.as_mut_ptr());
-            pool.run_tasks(b, &|bi| {
-                let (idx_tree, idx_leaf, _, ref lt, ref ll) = parsed[bi];
-                let pk_f = sk.ctx.hash_tl_nodes(
-                    shake_adrs_lanes(0, idx_tree, ADRS_FORS_ROOTS, idx_leaf, 0, 0),
-                    &fors_roots[bi * P::K..(bi + 1) * P::K],
-                );
-                let lens0 = wots_lengths_shake(pk_f);
-                let w0 = sk.ctx.wots_sign_fast(sk.sk_seed, &lens0, 0, lt[0], ll[0]);
-                unsafe {
-                    *pk_fors_p.ptr().add(bi) = pk_f;
-                    *wots0_p.ptr().add(bi) = w0;
+            let total_cpu_trees = b * cpu_offload_layers;
+            pool.run_tasks(b + total_cpu_trees, &|tid| {
+                if tid < b {
+                    let bi = tid;
+                    let (idx_tree, idx_leaf, _, ref lt, ref ll) = parsed[bi];
+                    let pk_f = sk.ctx.hash_tl_nodes(
+                        shake_adrs_lanes(0, idx_tree, ADRS_FORS_ROOTS, idx_leaf, 0, 0),
+                        &fors_roots[bi * P::K..(bi + 1) * P::K],
+                    );
+                    let lens0 = wots_lengths_shake(pk_f);
+                    let w0 = sk.ctx.wots_sign_fast(sk.sk_seed, &lens0, 0, lt[0], ll[0]);
+                    unsafe {
+                        *pk_fors_p.ptr().add(bi) = pk_f;
+                        *wots0_p.ptr().add(bi) = w0;
+                    }
+                } else {
+                    let t = tid - b;
+                    let bi = t / cpu_offload_layers;
+                    let off_i = t % cpu_offload_layers;
+                    let j = gpu_layers + off_i;
+                    let (_, _, _, ref lt, ref ll) = parsed[bi];
+                    let at = shake_adrs_lanes(j as u8, lt[j], ADRS_TREE, 0, 0, 0);
+                    let adrs02 = [at[0], at[1], at[2]];
+                    let start = t * P::XMSS_LEAVES;
+                    let mut lvl = cpu_leaves[start..start + P::XMSS_LEAVES].to_vec();
+                    let mut idx = ll[j] as usize;
+                    for h in 1..=P::HP {
+                        unsafe { *cpu_auths_p.ptr().add(t * P::HP + (h - 1)) = lvl[idx ^ 1]; }
+                        let next_len = lvl.len() / 2;
+                        let mut next = vec![[0u64; 2]; next_len];
+                        for p in 0..next_len {
+                            next[p] = sk.ctx.hash_h(adrs02, h as u32, p as u32, lvl[2 * p], lvl[2 * p + 1]);
+                        }
+                        lvl = next;
+                        idx >>= 1;
+                    }
+                    unsafe { *cpu_roots_p.ptr().add(t) = lvl[0]; }
                 }
             });
 
-            self.api.sync(self.stream);
+            if gpu_layers > 0 {
+                self.api.sync(self.stream);
+            }
 
-            let gpu_roots = unsafe { core::slice::from_raw_parts(self.buf_batch_roots as *const ShakeNode, b * active_layers) };
-            let gpu_auths = unsafe { core::slice::from_raw_parts(self.buf_batch_auths as *const ShakeNode, b * active_layers * P::HP) };
+            let gpu_roots = unsafe { core::slice::from_raw_parts(self.buf_batch_roots as *const ShakeNode, b * gpu_layers) };
+            let gpu_auths = unsafe { core::slice::from_raw_parts(self.buf_batch_auths as *const ShakeNode, b * gpu_layers * P::HP) };
 
             for bi in 0..b {
                 let (_, _, _, ref lt, ref ll) = parsed[bi];
@@ -1714,7 +1964,7 @@ impl RocmShakeEngine {
                 }
                 let mut cur_msg = pk_fors_arr[bi];
                 for j in 0..P::D {
-                    if j == 0 {
+                    if j == 0 && gpu_layers > 0 {
                         for n in wots0_arr[bi] {
                             sig.extend_from_slice(&shake_node_to_bytes(n));
                         }
@@ -1725,16 +1975,28 @@ impl RocmShakeEngine {
                             sig.extend_from_slice(&shake_node_to_bytes(tbl[c][lens[c] as usize]));
                         }
                     }
-                    if j < active_layers {
-                        let abase = (bi * active_layers + j) * P::HP;
+                    if j < gpu_layers {
+                        let abase = (bi * gpu_layers + j) * P::HP;
                         for k in 0..P::HP {
                             sig.extend_from_slice(&shake_node_to_bytes(gpu_auths[abase + k]));
                         }
-                        cur_msg = gpu_roots[bi * active_layers + j];
-                    } else {
-                        let c_ref = cache.unwrap();
+                        cur_msg = gpu_roots[bi * gpu_layers + j];
+                    } else if j < effective_active {
+                        let t = bi * cpu_offload_layers + (j - gpu_layers);
+                        for k in 0..P::HP {
+                            sig.extend_from_slice(&shake_node_to_bytes(cpu_auths[t * P::HP + k]));
+                        }
+                        cur_msg = cpu_roots[t];
+                    } else if let Some(c_ref) = cache {
                         c_ref.write_auth_path(j, lt[j], ll[j], &mut sig);
                         cur_msg = c_ref.root(j, lt[j]);
+                    } else {
+                        let mut idx = ll[j] as usize;
+                        for h in 0..P::HP {
+                            sig.extend_from_slice(&shake_node_to_bytes(shared_top_levels[h][idx ^ 1]));
+                            idx >>= 1;
+                        }
+                        cur_msg = bytes_to_shake_node(&sk.pk_root);
                     }
                 }
                 debug_assert_eq!(sig.len(), P::SIG_LEN);
@@ -1750,6 +2012,7 @@ impl RocmShakeEngine {
 // ============================================================================
 
 pub struct RocmVerifyEngine {
+    lock: std::sync::Mutex<()>,
     api: HipApi,
     module: HipModule,
     stream: HipStream,
@@ -1825,6 +2088,7 @@ impl RocmVerifyEngine {
         let buf_verdicts = api.alloc_host(MAX_VERIFY_CHUNK)?;
 
         Ok(Self {
+            lock: std::sync::Mutex::new(()),
             api,
             module,
             stream,
@@ -2011,6 +2275,7 @@ impl RocmVerifyEngine {
         pool: &FastPool,
         items: &[(&[u8; 32], &[u8], &[u8], &[u8])],
     ) -> Vec<bool> {
+        let _guard = self.lock.lock().unwrap();
         let n = items.len();
         if n == 0 {
             return Vec::new();
@@ -2029,6 +2294,11 @@ impl RocmVerifyEngine {
         let fors_nodes = P::K * (1 + P::A);
 
         // Empirically optimal hybrid split on Strix Halo (40-CU GPU + 32T Zen 5 AVX-512 CPU):
+        // Auto-route small batches where 32T AVX-512 CPU outpaces GPU dispatch + staging.
+        let min_gpu_batch = if P::D <= 8 { 1536 } else { 512 };
+        if valid_indices.len() < min_gpu_batch && pool.num_threads() >= 16 {
+            return crate::slh::verify_batch::<P>(pool, items);
+        }
         let default_pct = if P::D <= 8 { 45 } else { 55 };
         let gpu_pct = std::env::var("MACH205_ROCM_VERIFY_SHA2_PCT")
             .ok()
@@ -2140,6 +2410,7 @@ impl RocmVerifyEngine {
         pool: &FastPool,
         items: &[(&[u8; 32], &[u8], &[u8], &[u8])],
     ) -> Vec<bool> {
+        let _guard = self.lock.lock().unwrap();
         let n = items.len();
         if n == 0 {
             return Vec::new();
@@ -2158,6 +2429,9 @@ impl RocmVerifyEngine {
         let fors_nodes = P::K * (1 + P::A);
 
         let default_pct = 55usize;
+        if valid_indices.len() < 512 && pool.num_threads() >= 16 {
+            return crate::slh_shake::verify_batch_shake::<P>(pool, items);
+        }
         let gpu_pct = std::env::var("MACH205_ROCM_VERIFY_SHAKE_PCT")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())

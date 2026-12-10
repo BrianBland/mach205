@@ -1625,7 +1625,7 @@ fn compress_block_scalar(state: &mut [u32; 8], words: &[u32; 16]) {
     {
         unsafe { sha256_compress_shani(state, words) };
     } else {
-    super::portable::compress_block_portable(state, &words);
+    super::portable::compress_block_portable(state, words);
     }
 }
 
@@ -2111,13 +2111,15 @@ impl Sha256Midstate {
             let mut ends = [[[0u32; 4]; 35]; 4];
             let zero = _mm512_setzero_si512();
 
-            // 140 chains = 4 leaves * 35 chains, processed 16 at a time (9 batches = 97.2% util!)
-            for batch in 0..9usize {
+            // 140 chains = 4 leaves * 35 chains = 9 batches of 16 (4 interleaved 2x16 pairs + 1 tail)
+            let cap_target = capture.as_ref().map(|c| c.0);
+            let build_batch = |batch: usize| -> ([__m512i; 4], [__m512i; 4], __m512i, [usize; 16], [usize; 16], bool) {
                 let mut pm = [[0u32; 16]; 4];
                 let mut hm = [[0u32; 16]; 4];
                 let mut chains = [0u32; 16];
                 let mut lane_leaf = [0usize; 16];
                 let mut lane_chain = [0usize; 16];
+                let mut has_cap = false;
                 for lane in 0..16usize {
                     let gid = (batch * 16 + lane).min(139);
                     let lf = gid / 35;
@@ -2125,6 +2127,9 @@ impl Sha256Midstate {
                     lane_leaf[lane] = lf;
                     lane_chain[lane] = ch;
                     chains[lane] = ch as u32;
+                    if cap_target == Some(lf) && batch * 16 + lane < 140 {
+                        has_cap = true;
+                    }
                     for w in 0..4 {
                         pm[w][lane] = m0_prf_leaf[lf][w];
                         hm[w][lane] = m0_hash_leaf[lf][w];
@@ -2143,38 +2148,109 @@ impl Sha256Midstate {
                     _mm512_loadu_si512(hm[3].as_ptr() as *const __m512i),
                 ];
                 let w6 = _mm512_loadu_si512(chains.as_ptr() as *const __m512i);
+                (m0_p, m0_h, w6, lane_leaf, lane_chain, has_cap)
+            };
 
-                let mut st = hash_f_16way_avx512(&init, &m0_p, w6, zero, &sk_v);
+            let mut tmp = [[0u32; 4]; 16];
+            for pair in 0..4usize {
+                let b0 = pair * 2;
+                let b1 = b0 + 1;
+                let (m0_p0, m0_h0, w6_0, ll0, lc0, hc0) = build_batch(b0);
+                let (m0_p1, m0_h1, w6_1, ll1, lc1, hc1) = build_batch(b1);
+
+                let mut st0 = hash_f_16way_avx512(&init, &m0_p0, w6_0, zero, &sk_v);
+                let mut st1 = hash_f_16way_avx512(&init, &m0_p1, w6_1, zero, &sk_v);
                 if let Some((cap_lf, ref mut tbl)) = capture {
-                    let mut tmp = [[0u32; 4]; 16];
-                    store_16_nodes(&st, &mut tmp);
-                    for lane in 0..16usize {
-                        if batch * 16 + lane < 140 && lane_leaf[lane] == cap_lf {
-                            tbl[lane_chain[lane]][0] = tmp[lane];
+                    if hc0 {
+                        store_16_nodes(&st0, &mut tmp);
+                        for lane in 0..16usize {
+                            if b0 * 16 + lane < 140 && ll0[lane] == cap_lf {
+                                tbl[lc0[lane]][0] = tmp[lane];
+                            }
                         }
                     }
-                }
-
-                let r5 = precompute_r5_16way_avx512(&init, &m0_h, w6);
-                for step in 0..15u32 {
-                    let w7 = _mm512_set1_epi32(step as i32);
-                    st = hash_f_16way_avx512_from_r5(&init, &r5, w7, &st);
-                    if let Some((cap_lf, ref mut tbl)) = capture {
-                        let mut tmp = [[0u32; 4]; 16];
-                        store_16_nodes(&st, &mut tmp);
+                    if hc1 {
+                        store_16_nodes(&st1, &mut tmp);
                         for lane in 0..16usize {
-                            if batch * 16 + lane < 140 && lane_leaf[lane] == cap_lf {
-                                tbl[lane_chain[lane]][step as usize + 1] = tmp[lane];
+                            if b1 * 16 + lane < 140 && ll1[lane] == cap_lf {
+                                tbl[lc1[lane]][0] = tmp[lane];
                             }
                         }
                     }
                 }
 
-                let mut out16 = [[0u32; 4]; 16];
-                store_16_nodes(&st, &mut out16);
+                let r5_0 = precompute_r5_16way_avx512(&init, &m0_h0, w6_0);
+                let r5_1 = precompute_r5_16way_avx512(&init, &m0_h1, w6_1);
+                for step in 0..15u32 {
+                    let w7 = _mm512_set1_epi32(step as i32);
+                    (st0, st1) = hash_f_2x16way_avx512_from_r5(&init, &r5_0, &r5_1, w7, &st0, &st1);
+                    if let Some((cap_lf, ref mut tbl)) = capture {
+                        if hc0 {
+                            store_16_nodes(&st0, &mut tmp);
+                            for lane in 0..16usize {
+                                if b0 * 16 + lane < 140 && ll0[lane] == cap_lf {
+                                    tbl[lc0[lane]][step as usize + 1] = tmp[lane];
+                                }
+                            }
+                        }
+                        if hc1 {
+                            store_16_nodes(&st1, &mut tmp);
+                            for lane in 0..16usize {
+                                if b1 * 16 + lane < 140 && ll1[lane] == cap_lf {
+                                    tbl[lc1[lane]][step as usize + 1] = tmp[lane];
+                                }
+                            }
+                        }
+                    }
+                }
+
+                store_16_nodes(&st0, &mut tmp);
+                for lane in 0..16usize {
+                    if b0 * 16 + lane < 140 {
+                        ends[ll0[lane]][lc0[lane]] = tmp[lane];
+                    }
+                }
+                store_16_nodes(&st1, &mut tmp);
+                for lane in 0..16usize {
+                    if b1 * 16 + lane < 140 {
+                        ends[ll1[lane]][lc1[lane]] = tmp[lane];
+                    }
+                }
+            }
+            // Final tail batch 8 (12 chains: 128..140)
+            {
+                let batch = 8usize;
+                let (m0_p, m0_h, w6, lane_leaf, lane_chain, has_cap) = build_batch(batch);
+                let mut st = hash_f_16way_avx512(&init, &m0_p, w6, zero, &sk_v);
+                if has_cap {
+                    if let Some((cap_lf, ref mut tbl)) = capture {
+                        store_16_nodes(&st, &mut tmp);
+                        for lane in 0..16usize {
+                            if batch * 16 + lane < 140 && lane_leaf[lane] == cap_lf {
+                                tbl[lane_chain[lane]][0] = tmp[lane];
+                            }
+                        }
+                    }
+                }
+                let r5 = precompute_r5_16way_avx512(&init, &m0_h, w6);
+                for step in 0..15u32 {
+                    let w7 = _mm512_set1_epi32(step as i32);
+                    st = hash_f_16way_avx512_from_r5(&init, &r5, w7, &st);
+                    if has_cap {
+                        if let Some((cap_lf, ref mut tbl)) = capture {
+                            store_16_nodes(&st, &mut tmp);
+                            for lane in 0..16usize {
+                                if batch * 16 + lane < 140 && lane_leaf[lane] == cap_lf {
+                                    tbl[lane_chain[lane]][step as usize + 1] = tmp[lane];
+                                }
+                            }
+                        }
+                    }
+                }
+                store_16_nodes(&st, &mut tmp);
                 for lane in 0..16usize {
                     if batch * 16 + lane < 140 {
-                        ends[lane_leaf[lane]][lane_chain[lane]] = out16[lane];
+                        ends[lane_leaf[lane]][lane_chain[lane]] = tmp[lane];
                     }
                 }
             }
@@ -2848,7 +2924,7 @@ unsafe fn hash_tl_16way_perlane_avx512(
 /// Cross-signature 16-way lockstep AVX-512 FIPS 205 `SLH-DSA-SHA2` batch verifier with
 /// 15-bucket prefix-sweep 2x16 interleaved WOTS+ compaction and lockstep FORS / T_k / T_35 / XMSS!
 #[target_feature(enable = "avx512f")]
-pub unsafe fn verify_16sigs_avx512<P: crate::params::Sha2Cat1Params>(
+pub(crate) unsafe fn verify_16sigs_avx512<P: crate::params::Sha2Cat1Params>(
     items: &[(&[u8; 32], &[u8], &[u8], &[u8]); 16],
 ) -> [bool; 16] {
     use crate::params::{ADRS_FORS_ROOTS, ADRS_FORS_TREE, ADRS_TREE, N};
@@ -2982,7 +3058,8 @@ pub unsafe fn verify_16sigs_avx512<P: crate::params::Sha2Cat1Params>(
     let mut c_m0 = [[0u32; 576]; 4];
     let mut c_w6 = [0u32; 576];
     let mut c_v = [[0u32; 576]; 4];
-    let mut g_r5 = Vec::with_capacity(36);
+    let mut g_r5: [core::mem::MaybeUninit<Avx512HoistR5>; 36] =
+        [const { core::mem::MaybeUninit::uninit() }; 36];
     let mut g_init4 = [[z; 4]; 36];
 
     for j in 0..P::D {
@@ -3048,7 +3125,6 @@ pub unsafe fn verify_16sigs_avx512<P: crate::params::Sha2Cat1Params>(
 
         // Precompute hoisted R0..R4 once per 16-chain group!
         let total_groups = total_active.div_ceil(16);
-        g_r5.clear();
         for g in 0..total_groups {
             let off = g * 16;
             let iv = [
@@ -3069,7 +3145,7 @@ pub unsafe fn verify_16sigs_avx512<P: crate::params::Sha2Cat1Params>(
             ];
             let w6 = _mm512_loadu_si512(c_w6.as_ptr().add(off) as *const __m512i);
             g_init4[g] = [iv[0], iv[1], iv[2], iv[3]];
-            g_r5.push(precompute_r5_16way_perlane_avx512(&iv, &mv, w6));
+            g_r5[g].write(precompute_r5_16way_perlane_avx512(&iv, &mv, w6));
         }
 
         // Prefix-sweep WOTS+: at step s, groups 0..n_groups execute step s via 2x16 interleaved SHA-256!
@@ -3099,8 +3175,8 @@ pub unsafe fn verify_16sigs_avx512<P: crate::params::Sha2Cat1Params>(
                 let (oa, ob) = hash_f_2x16way_perlane_from_r5(
                     &g_init4[g],
                     &g_init4[g + 1],
-                    &g_r5[g],
-                    &g_r5[g + 1],
+                    g_r5[g].assume_init_ref(),
+                    g_r5[g + 1].assume_init_ref(),
                     w7,
                     &va,
                     &vb,
@@ -3125,7 +3201,7 @@ pub unsafe fn verify_16sigs_avx512<P: crate::params::Sha2Cat1Params>(
                     _mm512_loadu_si512(c_v[2].as_ptr().add(off) as *const __m512i),
                     _mm512_loadu_si512(c_v[3].as_ptr().add(off) as *const __m512i),
                 ];
-                let oa = hash_f_16way_perlane_from_r5(&g_init4[g], &g_r5[g], w7, &va);
+                let oa = hash_f_16way_perlane_from_r5(&g_init4[g], g_r5[g].assume_init_ref(), w7, &va);
                 let rem = (active - off).min(16);
                 let mask: u16 = if rem == 16 { u16::MAX } else { ((1u32 << rem) - 1) as u16 };
                 for w in 0..4usize {

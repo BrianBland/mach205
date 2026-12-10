@@ -1158,7 +1158,7 @@ impl ShakeContext {
 /// Cross-signature 8-way lockstep AVX-512 FIPS 205 `SLH-DSA-SHAKE` batch verifier with
 /// 15-bucket prefix-sweep WOTS+ compaction (0% step divergence, 100% vectorized FORS / T_k / T_35 / XMSS).
 #[target_feature(enable = "avx512f")]
-pub unsafe fn verify_8sigs_avx512<P: crate::params::Sha2Cat1Params>(
+pub(crate) unsafe fn verify_8sigs_avx512<P: crate::params::Sha2Cat1Params>(
     items: &[(&[u8; 32], &[u8], &[u8], &[u8]); 8],
 ) -> [bool; 8] {
     use crate::keccak::shake_node_to_bytes;

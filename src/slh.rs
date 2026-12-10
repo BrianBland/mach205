@@ -535,6 +535,9 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
         let wots_tables = SyncUnsafeSlice::new(vec![[[[0u32; 4]; 16]; LEN]; active_layers]);
 
         let fors_first = P::A >= 10;
+        #[cfg(target_arch = "x86_64")]
+        let split_tail = !fors_first && total_leaf_batches >= 4 && !std::is_x86_feature_detected!("avx512f");
+        #[cfg(not(target_arch = "x86_64"))]
         let split_tail = !fors_first && total_leaf_batches >= 4;
         let coarse_batches = if split_tail { total_leaf_batches - 4 } else { total_leaf_batches };
         let tail_leaves = if split_tail { 16 } else { 0 };
@@ -835,6 +838,9 @@ impl<P: Sha2Cat1Params> SlhSigningKey<P> {
         let boundary_table = SyncUnsafeSlice::new(vec![[[[0u32; 4]; 16]; LEN]; 1]);
 
         let fors_first = P::A >= 10;
+        #[cfg(target_arch = "x86_64")]
+        let split_tail = !fors_first && total_leaf_batches >= 4 && !std::is_x86_feature_detected!("avx512f");
+        #[cfg(not(target_arch = "x86_64"))]
         let split_tail = !fors_first && total_leaf_batches >= 4;
         let coarse_batches = if split_tail { total_leaf_batches - 4 } else { total_leaf_batches };
         let tail_leaves = if split_tail { 16 } else { 0 };
@@ -1368,7 +1374,7 @@ pub fn verify_batch<P: Sha2Cat1Params>(
     let mut results = vec![false; n];
     let res_ptr = results.as_mut_ptr() as usize;
     #[cfg(target_arch = "x86_64")]
-    if n >= pool.num_threads().saturating_mul(16).max(16) && std::is_x86_feature_detected!("avx512f") {
+    if n >= ((pool.num_threads() / 2).max(1) * 16) && std::is_x86_feature_detected!("avx512f") {
         let tiles = n / 16;
         let tail_start = tiles * 16;
         let tail_n = n - tail_start;

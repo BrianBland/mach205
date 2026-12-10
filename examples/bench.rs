@@ -67,6 +67,31 @@ fn main() {
             });
         }
     }
+    #[cfg(all(target_os = "linux", feature = "rocm-gpu"))]
+    {
+        if let Ok(gpu) = mach205::gpu_rocm::RocmSlhEngine::new() {
+            let pool_gpu = FastPool::new_pinned(threads.min(24));
+            println!("ROCm GPU: {}", gpu.device_name());
+            bench("128s ROCm GPU + 24T CPU (stateless)", Duration::from_secs(1), 20, || {
+                black_box(gpu.sign(&sk_s, &pool_gpu, b"", msg, None, None));
+            });
+            bench("128s ROCm GPU + 24T CPU (+cached top)", Duration::from_secs(1), 20, || {
+                black_box(gpu.sign(&sk_s, &pool_gpu, b"", msg, None, Some(&cached_s)));
+            });
+            let cache_s2 = CachedHypertree::build_with_pool(&sk_s, 2, &pool_gpu);
+            bench("128s ROCm GPU + 24T CPU (+cache depth=2, 8MB)", Duration::from_secs(1), 20, || {
+                black_box(gpu.sign_cached(&sk_s, &pool_gpu, b"", msg, None, &cache_s2));
+            });
+            let batch_msgs_owned: Vec<Vec<u8>> = (0..16).map(|i| format!("mach205-batch-msg-{i:02}").into_bytes()).collect();
+            let batch_msgs: Vec<&[u8]> = batch_msgs_owned.iter().map(|v| v.as_slice()).collect();
+            bench("128s ROCm GPU Batch=16 (stateless, /16)", Duration::from_secs(1), 8, || {
+                black_box(gpu.sign_batch(&sk_s, &pool_gpu, b"", &batch_msgs, None));
+            });
+            bench("128s ROCm GPU Batch=16 (+cached, /16)", Duration::from_secs(1), 8, || {
+                black_box(gpu.sign_batch(&sk_s, &pool_gpu, b"", &batch_msgs, Some(&cached_s)));
+            });
+        }
+    }
 
     {
         let pool_s = if cfg!(target_os = "macos") && threads >= 14 {
@@ -141,6 +166,28 @@ fn main() {
             let batch_msgs: Vec<&[u8]> = (0..16).map(|_| msg.as_slice()).collect();
             bench("SHAKE-128s Metal GPU Batch=16 (stateless, /16)", Duration::from_secs(1), 3, || {
                 black_box(gpu_k.sign_batch(&sk_ks, &pool_batch, b"", &batch_msgs, None));
+            });
+        }
+    }
+    #[cfg(all(target_os = "linux", feature = "rocm-gpu"))]
+    {
+        if let Ok(gpu_k) = mach205::gpu_rocm::RocmShakeEngine::new() {
+            let pool_gpu = FastPool::new_pinned(threads.min(24));
+            println!("ROCm GPU (SHAKE): {}", gpu_k.device_name());
+            bench("SHAKE-128s ROCm GPU + 24T CPU (stateless)", Duration::from_secs(1), 15, || {
+                black_box(gpu_k.sign(&sk_ks, &pool_gpu, b"", msg, None, None));
+            });
+            bench("SHAKE-128s ROCm GPU + 24T CPU (+cached top)", Duration::from_secs(1), 15, || {
+                black_box(gpu_k.sign(&sk_ks, &pool_gpu, b"", msg, None, Some(&cache_ks1)));
+            });
+            let cache_ks2 = CachedHypertreeShake::build_with_pool(&sk_ks, 2, &pool_gpu);
+            bench("SHAKE-128s ROCm GPU + 24T CPU (+cache d=2, 8MB)", Duration::from_secs(1), 15, || {
+                black_box(gpu_k.sign(&sk_ks, &pool_gpu, b"", msg, None, Some(&cache_ks2)));
+            });
+            let batch_msgs_owned: Vec<Vec<u8>> = (0..16).map(|i| format!("mach205-batch-msg-{i:02}").into_bytes()).collect();
+            let batch_msgs: Vec<&[u8]> = batch_msgs_owned.iter().map(|v| v.as_slice()).collect();
+            bench("SHAKE-128s ROCm GPU Batch=16 (stateless, /16)", Duration::from_secs(1), 5, || {
+                black_box(gpu_k.sign_batch(&sk_ks, &pool_gpu, b"", &batch_msgs, None));
             });
         }
     }

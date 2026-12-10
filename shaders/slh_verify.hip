@@ -336,7 +336,7 @@ __device__ __forceinline__ u32x4 v_sha256_h(
     return u32x4(m.mid_abcd[0] + a, m.mid_abcd[1] + b, m.mid_abcd[2] + c, m.mid_abcd[3] + d);
 }
 
-// Compile-time unrolled, register-resident SoA T_l (COUNT = 14, 33, or 35): zero thread-stack spills!
+// Fixed-block register-only SoA SHA-256 T_l (COUNT = 14, 33, or 35): zero dynamic arrays, zero warnings!
 template <uint COUNT>
 __device__ __forceinline__ u32x4 v_sha256_tl_soa(
     const VerifySha2Meta& m,
@@ -350,39 +350,74 @@ __device__ __forceinline__ u32x4 v_sha256_tl_soa(
         m.mid_abcd[0], m.mid_abcd[1], m.mid_abcd[2], m.mid_abcd[3],
         m.mid_efgh[0], m.mid_efgh[1], m.mid_efgh[2], m.mid_efgh[3]
     };
-    uint w[16];
-    w[0] = m0.x; w[1] = m0.y; w[2] = m0.z; w[3] = m0.w; w[4] = 0u;
-    uint carry = 0u;
-    uint wi = 5u;
 
-    #pragma unroll
-    for (uint i = 0u; i < COUNT; i++) {
-        u32x4 n = nodes_soa[i * stride + item];
-        uint v0 = carry | (n.x >> 16u);
-        uint v1 = (n.x << 16u) | (n.y >> 16u);
-        uint v2 = (n.y << 16u) | (n.z >> 16u);
-        uint v3 = (n.z << 16u) | (n.w >> 16u);
-        carry = n.w << 16u;
-        w[wi] = v0; wi++;
-        if (wi == 16u) { v_sha256_block(st, w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7],w[8],w[9],w[10],w[11],w[12],w[13],w[14],w[15], k); wi = 0u; }
-        w[wi] = v1; wi++;
-        if (wi == 16u) { v_sha256_block(st, w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7],w[8],w[9],w[10],w[11],w[12],w[13],w[14],w[15], k); wi = 0u; }
-        w[wi] = v2; wi++;
-        if (wi == 16u) { v_sha256_block(st, w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7],w[8],w[9],w[10],w[11],w[12],w[13],w[14],w[15], k); wi = 0u; }
-        w[wi] = v3; wi++;
-        if (wi == 16u) { v_sha256_block(st, w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7],w[8],w[9],w[10],w[11],w[12],w[13],w[14],w[15], k); wi = 0u; }
+    // Block 0: m0[0..3], 0, n0, n1, n2[0..2]
+    u32x4 n0 = nodes_soa[0u * stride + item];
+    u32x4 n1 = nodes_soa[1u * stride + item];
+    u32x4 n2 = nodes_soa[2u * stride + item];
+    v_sha256_block(st,
+        m0.x, m0.y, m0.z, m0.w, 0u,
+        (n0.x >> 16u), (n0.x << 16u) | (n0.y >> 16u), (n0.y << 16u) | (n0.z >> 16u),
+        (n0.z << 16u) | (n0.w >> 16u), (n0.w << 16u) | (n1.x >> 16u),
+        (n1.x << 16u) | (n1.y >> 16u), (n1.y << 16u) | (n1.z >> 16u),
+        (n1.z << 16u) | (n1.w >> 16u), (n1.w << 16u) | (n2.x >> 16u),
+        (n2.x << 16u) | (n2.y >> 16u), (n2.y << 16u) | (n2.z >> 16u),
+        k);
+
+    uint prev_z = n2.z;
+    uint prev_w = n2.w;
+    const uint full_blks = (COUNT - 3u) / 4u;
+    for (uint b = 0u; b < full_blks; b++) {
+        uint c0 = 3u + b * 4u;
+        u32x4 a0 = nodes_soa[(c0 + 0u) * stride + item];
+        u32x4 a1 = nodes_soa[(c0 + 1u) * stride + item];
+        u32x4 a2 = nodes_soa[(c0 + 2u) * stride + item];
+        u32x4 a3 = nodes_soa[(c0 + 3u) * stride + item];
+        v_sha256_block(st,
+            (prev_z << 16u) | (prev_w >> 16u), (prev_w << 16u) | (a0.x >> 16u),
+            (a0.x << 16u) | (a0.y >> 16u), (a0.y << 16u) | (a0.z >> 16u),
+            (a0.z << 16u) | (a0.w >> 16u), (a0.w << 16u) | (a1.x >> 16u),
+            (a1.x << 16u) | (a1.y >> 16u), (a1.y << 16u) | (a1.z >> 16u),
+            (a1.z << 16u) | (a1.w >> 16u), (a1.w << 16u) | (a2.x >> 16u),
+            (a2.x << 16u) | (a2.y >> 16u), (a2.y << 16u) | (a2.z >> 16u),
+            (a2.z << 16u) | (a2.w >> 16u), (a2.w << 16u) | (a3.x >> 16u),
+            (a3.x << 16u) | (a3.y >> 16u), (a3.y << 16u) | (a3.z >> 16u),
+            k);
+        prev_z = a3.z;
+        prev_w = a3.w;
     }
-    uint total_bits = (64u + 22u + COUNT * 16u) * 8u;
-    w[wi] = carry | 0x8000u; wi++;
-    if (wi > 14u) {
-        for (uint z = wi; z < 16u; z++) w[z] = 0u;
-        v_sha256_block(st, w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7],w[8],w[9],w[10],w[11],w[12],w[13],w[14],w[15], k);
-        wi = 0u;
+
+    const uint total_bits = (64u + 22u + COUNT * 16u) * 8u;
+    if constexpr (COUNT == 35u) {
+        v_sha256_block(st,
+            (prev_z << 16u) | (prev_w >> 16u), (prev_w << 16u) | 0x8000u,
+            0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, total_bits, k);
+    } else if constexpr (COUNT == 33u) {
+        // Remaining 2 nodes: 31, 32 (8 words + 2 carry words = 10 words <= 14)
+        u32x4 a0 = nodes_soa[31u * stride + item];
+        u32x4 a1 = nodes_soa[32u * stride + item];
+        v_sha256_block(st,
+            (prev_z << 16u) | (prev_w >> 16u), (prev_w << 16u) | (a0.x >> 16u),
+            (a0.x << 16u) | (a0.y >> 16u), (a0.y << 16u) | (a0.z >> 16u),
+            (a0.z << 16u) | (a0.w >> 16u), (a0.w << 16u) | (a1.x >> 16u),
+            (a1.x << 16u) | (a1.y >> 16u), (a1.y << 16u) | (a1.z >> 16u),
+            (a1.z << 16u) | (a1.w >> 16u), (a1.w << 16u) | 0x8000u,
+            0u, 0u, 0u, 0u, 0u, total_bits, k);
+    } else {
+        // COUNT == 14: remaining 3 nodes: 11, 12, 13 (12 words + 2 carry words = 14 words!)
+        u32x4 a0 = nodes_soa[11u * stride + item];
+        u32x4 a1 = nodes_soa[12u * stride + item];
+        u32x4 a2 = nodes_soa[13u * stride + item];
+        v_sha256_block(st,
+            (prev_z << 16u) | (prev_w >> 16u), (prev_w << 16u) | (a0.x >> 16u),
+            (a0.x << 16u) | (a0.y >> 16u), (a0.y << 16u) | (a0.z >> 16u),
+            (a0.z << 16u) | (a0.w >> 16u), (a0.w << 16u) | (a1.x >> 16u),
+            (a1.x << 16u) | (a1.y >> 16u), (a1.y << 16u) | (a1.z >> 16u),
+            (a1.z << 16u) | (a1.w >> 16u), (a1.w << 16u) | (a2.x >> 16u),
+            (a2.x << 16u) | (a2.y >> 16u), (a2.y << 16u) | (a2.z >> 16u),
+            (a2.z << 16u) | (a2.w >> 16u), (a2.w << 16u) | 0x8000u,
+            0u, total_bits, k);
     }
-    for (uint z = wi; z < 14u; z++) w[z] = 0u;
-    w[14] = 0u;
-    w[15] = total_bits;
-    v_sha256_block(st, w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7],w[8],w[9],w[10],w[11],w[12],w[13],w[14],w[15], k);
     return u32x4(st[0], st[1], st[2], st[3]);
 }
 
@@ -904,7 +939,8 @@ __device__ __forceinline__ void v_keccak_f1600_bi(u32x2* st, const u32x2* rc_bi)
     st[20] = a20; st[21] = a21; st[22] = a22; st[23] = a23; st[24] = a24;
 }
 
-// Compile-time unrolled SoA bit-interleaved SHAKE T_l (COUNT = 14, 33, or 35): zero dynamic spills!
+// Zero-spill statically-indexed SoA bit-interleaved SHAKE T_l (COUNT = 14, 33, or 35):
+// Every `st[i]` index is a compile-time constant -> 0 bytes of scratch spills on RDNA 3.5!
 template <uint COUNT>
 __device__ __forceinline__ u64x2 v_shake_tl_soa_bi(
     const VerifyShakeMeta& m,
@@ -922,18 +958,78 @@ __device__ __forceinline__ u64x2 v_shake_tl_soa_bi(
     st[2] = to_bi(ad0);
     st[3] = to_bi(ad1);
     st[4] = to_bi(ad2);
-    uint pos = 6u;
-    #pragma unroll
-    for (uint i = 0u; i < COUNT; i++) {
-        u64x2 nd = nodes_soa[i * stride + item];
-        st[pos] ^= to_bi(nd.x); pos++;
-        if (pos == 17u) { v_keccak_f1600_bi(st, rc_bi); pos = 0u; }
-        st[pos] ^= to_bi(nd.y); pos++;
-        if (pos == 17u) { v_keccak_f1600_bi(st, rc_bi); pos = 0u; }
-    }
-    st[pos] ^= u32x2(0x7u, 0x3u);
-    st[16]  ^= u32x2(0u, 0x80000000u);
+
+    #define LD_V(idx) nodes_soa[(idx) * stride + item]
+    // Block 0: header(6) + nodes 0..4 (10) + node 5.x (1) = 17 lanes
+    u64x2 n;
+    n = LD_V(0u);  st[6]  ^= to_bi(n.x); st[7]  ^= to_bi(n.y);
+    n = LD_V(1u);  st[8]  ^= to_bi(n.x); st[9]  ^= to_bi(n.y);
+    n = LD_V(2u);  st[10] ^= to_bi(n.x); st[11] ^= to_bi(n.y);
+    n = LD_V(3u);  st[12] ^= to_bi(n.x); st[13] ^= to_bi(n.y);
+    n = LD_V(4u);  st[14] ^= to_bi(n.x); st[15] ^= to_bi(n.y);
+    u64x2 n5 = LD_V(5u); st[16] ^= to_bi(n5.x);
     v_keccak_f1600_bi(st, rc_bi);
+
+    // Block 1: node 5.y (1) + nodes 6..13 (16) = 17 lanes
+    st[0] ^= to_bi(n5.y);
+    n = LD_V(6u);  st[1]  ^= to_bi(n.x); st[2]  ^= to_bi(n.y);
+    n = LD_V(7u);  st[3]  ^= to_bi(n.x); st[4]  ^= to_bi(n.y);
+    n = LD_V(8u);  st[5]  ^= to_bi(n.x); st[6]  ^= to_bi(n.y);
+    n = LD_V(9u);  st[7]  ^= to_bi(n.x); st[8]  ^= to_bi(n.y);
+    n = LD_V(10u); st[9]  ^= to_bi(n.x); st[10] ^= to_bi(n.y);
+    n = LD_V(11u); st[11] ^= to_bi(n.x); st[12] ^= to_bi(n.y);
+    n = LD_V(12u); st[13] ^= to_bi(n.x); st[14] ^= to_bi(n.y);
+    n = LD_V(13u); st[15] ^= to_bi(n.x); st[16] ^= to_bi(n.y);
+    v_keccak_f1600_bi(st, rc_bi);
+
+    if constexpr (COUNT == 14u) {
+        // Exact rate boundary: 34 lanes absorbed -> dedicated padding-only block
+        st[0]  ^= u32x2(0x7u, 0x3u);
+        st[16] ^= u32x2(0u, 0x80000000u);
+        v_keccak_f1600_bi(st, rc_bi);
+    } else {
+        // Block 2: nodes 14..21 (16) + node 22.x (1) = 17 lanes
+        n = LD_V(14u); st[0]  ^= to_bi(n.x); st[1]  ^= to_bi(n.y);
+        n = LD_V(15u); st[2]  ^= to_bi(n.x); st[3]  ^= to_bi(n.y);
+        n = LD_V(16u); st[4]  ^= to_bi(n.x); st[5]  ^= to_bi(n.y);
+        n = LD_V(17u); st[6]  ^= to_bi(n.x); st[7]  ^= to_bi(n.y);
+        n = LD_V(18u); st[8]  ^= to_bi(n.x); st[9]  ^= to_bi(n.y);
+        n = LD_V(19u); st[10] ^= to_bi(n.x); st[11] ^= to_bi(n.y);
+        n = LD_V(20u); st[12] ^= to_bi(n.x); st[13] ^= to_bi(n.y);
+        n = LD_V(21u); st[14] ^= to_bi(n.x); st[15] ^= to_bi(n.y);
+        u64x2 n22 = LD_V(22u); st[16] ^= to_bi(n22.x);
+        v_keccak_f1600_bi(st, rc_bi);
+
+        // Block 3: node 22.y (1) + nodes 23..30 (16) = 17 lanes
+        st[0] ^= to_bi(n22.y);
+        n = LD_V(23u); st[1]  ^= to_bi(n.x); st[2]  ^= to_bi(n.y);
+        n = LD_V(24u); st[3]  ^= to_bi(n.x); st[4]  ^= to_bi(n.y);
+        n = LD_V(25u); st[5]  ^= to_bi(n.x); st[6]  ^= to_bi(n.y);
+        n = LD_V(26u); st[7]  ^= to_bi(n.x); st[8]  ^= to_bi(n.y);
+        n = LD_V(27u); st[9]  ^= to_bi(n.x); st[10] ^= to_bi(n.y);
+        n = LD_V(28u); st[11] ^= to_bi(n.x); st[12] ^= to_bi(n.y);
+        n = LD_V(29u); st[13] ^= to_bi(n.x); st[14] ^= to_bi(n.y);
+        n = LD_V(30u); st[15] ^= to_bi(n.x); st[16] ^= to_bi(n.y);
+        v_keccak_f1600_bi(st, rc_bi);
+
+        if constexpr (COUNT == 33u) {
+            n = LD_V(31u); st[0] ^= to_bi(n.x); st[1] ^= to_bi(n.y);
+            n = LD_V(32u); st[2] ^= to_bi(n.x); st[3] ^= to_bi(n.y);
+            st[4]  ^= u32x2(0x7u, 0x3u);
+            st[16] ^= u32x2(0u, 0x80000000u);
+            v_keccak_f1600_bi(st, rc_bi);
+        } else {
+            // COUNT == 35
+            n = LD_V(31u); st[0] ^= to_bi(n.x); st[1] ^= to_bi(n.y);
+            n = LD_V(32u); st[2] ^= to_bi(n.x); st[3] ^= to_bi(n.y);
+            n = LD_V(33u); st[4] ^= to_bi(n.x); st[5] ^= to_bi(n.y);
+            n = LD_V(34u); st[6] ^= to_bi(n.x); st[7] ^= to_bi(n.y);
+            st[8]  ^= u32x2(0x7u, 0x3u);
+            st[16] ^= u32x2(0u, 0x80000000u);
+            v_keccak_f1600_bi(st, rc_bi);
+        }
+    }
+    #undef LD_V
     return u64x2(from_bi(st[0]), from_bi(st[1]));
 }
 

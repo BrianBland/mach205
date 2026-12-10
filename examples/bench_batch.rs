@@ -45,6 +45,8 @@ fn main() {
     };
     #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
     let gpu_verify = mach205::gpu_metal_verify::MetalVerifyEngine::new().ok();
+    #[cfg(all(target_os = "linux", feature = "rocm-gpu"))]
+    let gpu_verify = mach205::gpu_rocm::RocmVerifyEngine::new().ok();
 
     // Generate 128 distinct keys & distinct 32-byte tx messages per variant, then replicate into
     // shuffled B = 256, 1024, 4096 distinct-key corpora (128 distinct PKs/sigs = 1-2 MB > L1/L2 hot lines,
@@ -93,11 +95,15 @@ fn main() {
                 let r = black_box(verify_batch::<Sha2_128s>(&pool_mt, &items));
                 debug_assert!(r[0]);
             });
-            #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+            #[cfg(any(
+                all(target_os = "macos", feature = "metal-gpu"),
+                all(target_os = "linux", feature = "rocm-gpu")
+            ))]
             if let Some(ref gv) = gpu_verify {
                 let r_gpu = gv.verify_batch_sha2::<Sha2_128s>(&pool_mt, &items);
-                assert!(r_gpu.iter().all(|&x| x), "MetalVerifyEngine SHA2-128s false negative!");
-                bench_per_sig(&format!("mach205 Metal GPU verify_batch (B={b})"), b, 15, || {
+                assert!(r_gpu.iter().all(|&x| x), "GPU verify SHA2-128s false negative!");
+                let gname = if cfg!(target_os = "macos") { "Metal" } else { "ROCm" };
+                bench_per_sig(&format!("mach205 {gname} GPU verify_batch (B={b})"), b, 15, || {
                     let r = black_box(gv.verify_batch_sha2::<Sha2_128s>(&pool_mt, &items));
                     debug_assert!(r[0]);
                 });
@@ -144,11 +150,15 @@ fn main() {
                 let r = black_box(verify_batch::<Sha2_128f>(&pool_mt, &items));
                 debug_assert!(r[0]);
             });
-            #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+            #[cfg(any(
+                all(target_os = "macos", feature = "metal-gpu"),
+                all(target_os = "linux", feature = "rocm-gpu")
+            ))]
             if let Some(ref gv) = gpu_verify {
                 let r_gpu = gv.verify_batch_sha2::<Sha2_128f>(&pool_mt, &items);
-                assert!(r_gpu.iter().all(|&x| x), "MetalVerifyEngine SHA2-128f false negative!");
-                bench_per_sig(&format!("mach205 Metal GPU verify_batch (B={b})"), b, 10, || {
+                assert!(r_gpu.iter().all(|&x| x), "GPU verify SHA2-128f false negative!");
+                let gname = if cfg!(target_os = "macos") { "Metal" } else { "ROCm" };
+                bench_per_sig(&format!("mach205 {gname} GPU verify_batch (B={b})"), b, 10, || {
                     let r = black_box(gv.verify_batch_sha2::<Sha2_128f>(&pool_mt, &items));
                     debug_assert!(r[0]);
                 });
@@ -197,11 +207,15 @@ fn main() {
                 let r = black_box(verify_batch_shake::<Shake128s>(&pool_mt, &items));
                 debug_assert!(r[0]);
             });
-            #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+            #[cfg(any(
+                all(target_os = "macos", feature = "metal-gpu"),
+                all(target_os = "linux", feature = "rocm-gpu")
+            ))]
             if let Some(ref gv) = gpu_verify {
                 let r_gpu = gv.verify_batch_shake::<Shake128s>(&pool_mt, &items);
-                assert!(r_gpu.iter().all(|&x| x), "MetalVerifyEngine SHAKE-128s false negative!");
-                bench_per_sig(&format!("mach205 Metal GPU verify_batch (B={b})"), b, 10, || {
+                assert!(r_gpu.iter().all(|&x| x), "GPU verify SHAKE-128s false negative!");
+                let gname = if cfg!(target_os = "macos") { "Metal" } else { "ROCm" };
+                bench_per_sig(&format!("mach205 {gname} GPU verify_batch (B={b})"), b, 10, || {
                     let r = black_box(gv.verify_batch_shake::<Shake128s>(&pool_mt, &items));
                     debug_assert!(r[0]);
                 });
@@ -248,11 +262,15 @@ fn main() {
                 let r = black_box(verify_batch_shake::<Shake128f>(&pool_mt, &items));
                 debug_assert!(r[0]);
             });
-            #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+            #[cfg(any(
+                all(target_os = "macos", feature = "metal-gpu"),
+                all(target_os = "linux", feature = "rocm-gpu")
+            ))]
             if let Some(ref gv) = gpu_verify {
                 let r_gpu = gv.verify_batch_shake::<Shake128f>(&pool_mt, &items);
-                assert!(r_gpu.iter().all(|&x| x), "MetalVerifyEngine SHAKE-128f false negative!");
-                bench_per_sig(&format!("mach205 Metal GPU verify_batch (B={b})"), b, 6, || {
+                assert!(r_gpu.iter().all(|&x| x), "GPU verify SHAKE-128f false negative!");
+                let gname = if cfg!(target_os = "macos") { "Metal" } else { "ROCm" };
+                bench_per_sig(&format!("mach205 {gname} GPU verify_batch (B={b})"), b, 6, || {
                     let r = black_box(gv.verify_batch_shake::<Shake128f>(&pool_mt, &items));
                     debug_assert!(r[0]);
                 });

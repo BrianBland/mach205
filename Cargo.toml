@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
-description = "Ultra-fast NIST FIPS 205 (SLH-DSA-SHA2 & SHAKE 128s/128f) with ARMv8 sha2/sha3, x86_64 AVX-512/SHA-NI, and Apple Metal GPU acceleration"
+description = "Ultra-fast NIST FIPS 205 (SLH-DSA-SHA2 & SHAKE 128s/128f) with ARMv8 sha2/sha3, x86_64 AVX-512/SHA-NI, Apple Metal GPU, and AMD ROCm/HIP GPU acceleration"
 repository = "https://github.com/brianbland/mach205"
 homepage = "https://github.com/brianbland/mach205"
 readme = "README.md"
@@ -17,6 +17,7 @@ include = [
     "LICENSE-APACHE",
     "src/**/*.rs",
     "shaders/*.metal",
+    "shaders/*.hip",
     "tests/**/*.rs",
     "examples/**/*.rs",
 ]
@@ -33,3 +34,4 @@ slh-dsa = "0.2.0"
 [features]
 default = []
 metal-gpu = ["dep:metal", "dep:objc"]
+rocm-gpu = []

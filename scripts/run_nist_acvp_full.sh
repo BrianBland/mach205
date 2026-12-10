@@ -64,5 +64,7 @@ PY
 FEAT_ARGS=()
 if [ "$(uname -s)" = "Darwin" ]; then
     FEAT_ARGS=(--features "metal-gpu")
+elif [ -e /dev/kfd ] && [ -e /opt/rocm/lib/libamdhip64.so ]; then
+    FEAT_ARGS=(--features "rocm-gpu")
 fi
 cargo run --release "${FEAT_ARGS[@]}" --example verify_nist_acvp_full -- "$DIR/flat_vectors.tsv"

@@ -189,9 +189,9 @@ impl FastPool {
                 .as_ref()
                 .map(linux_affinity::physical_first_cpus)
                 .unwrap_or_default();
-            if let Some(&c0) = cpus.first() {
-                linux_affinity::pin_current_to(c0);
-            }
+            // Pin spawned worker threads (1..num_threads) physical-cores-first, leaving
+            // cpus[0] free for the calling thread without mutating the caller's process mask
+            // (so multiple pinned pools in the same process never collapse onto one core).
             let state = Arc::new(JobState {
                 func: AtomicPtr::new(core::ptr::null_mut()),
                 ctx: AtomicPtr::new(core::ptr::null_mut()),
@@ -223,7 +223,7 @@ impl FastPool {
                 p_threads: num_threads,
                 num_threads,
                 handles,
-                saved_caller_affinity: saved,
+                saved_caller_affinity: None,
             }
         }
         #[cfg(not(all(target_os = "linux", not(miri))))]

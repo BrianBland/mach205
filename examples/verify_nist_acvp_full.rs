@@ -38,6 +38,12 @@ fn main() {
     let gpu_shake = mach205::gpu_metal_shake::MetalShakeEngine::new().ok();
     #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
     let gpu_verify = mach205::gpu_metal_verify::MetalVerifyEngine::new().ok();
+    #[cfg(all(target_os = "linux", feature = "rocm-gpu"))]
+    let gpu_sha2 = mach205::gpu_rocm::RocmSlhEngine::new().ok();
+    #[cfg(all(target_os = "linux", feature = "rocm-gpu"))]
+    let gpu_shake = mach205::gpu_rocm::RocmShakeEngine::new().ok();
+    #[cfg(all(target_os = "linux", feature = "rocm-gpu"))]
+    let gpu_verify = mach205::gpu_rocm::RocmVerifyEngine::new().ok();
 
     let (mut kg_n, mut sg_n, mut sv_pos, mut sv_neg) = (0usize, 0usize, 0usize, 0usize);
 
@@ -74,7 +80,10 @@ fn main() {
                         let sig = sk.sign_fast_pool(&pool, &ctx, &msg, opt, None);
                         assert_eq!(sig, exp_sig, "SG CPU mismatch {ps} tc={tc}");
                         assert!(verify::<Sha2_128s>(&sk.pk_bytes(), &ctx, &msg, &sig));
-                        #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+                        #[cfg(any(
+                            all(target_os = "macos", feature = "metal-gpu"),
+                            all(target_os = "linux", feature = "rocm-gpu")
+                        ))]
                         if let Some(ref g) = gpu_sha2 {
                             assert_eq!(g.sign(&sk, &pool, &ctx, &msg, opt, None), exp_sig, "SG GPU mismatch {ps} tc={tc}");
                         }
@@ -84,7 +93,10 @@ fn main() {
                         let sig = sk.sign_fast_pool(&pool, &ctx, &msg, opt, None);
                         assert_eq!(sig, exp_sig, "SG CPU mismatch {ps} tc={tc}");
                         assert!(verify::<Sha2_128f>(&sk.pk_bytes(), &ctx, &msg, &sig));
-                        #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+                        #[cfg(any(
+                            all(target_os = "macos", feature = "metal-gpu"),
+                            all(target_os = "linux", feature = "rocm-gpu")
+                        ))]
                         if let Some(ref g) = gpu_sha2 {
                             assert_eq!(g.sign(&sk, &pool, &ctx, &msg, opt, None), exp_sig, "SG GPU mismatch {ps} tc={tc}");
                         }
@@ -94,7 +106,10 @@ fn main() {
                         let sig = sk.sign_fast_pool(&pool, &ctx, &msg, opt, None);
                         assert_eq!(sig, exp_sig, "SG CPU mismatch {ps} tc={tc}");
                         assert!(verify_shake::<Shake128s>(&sk.pk_bytes(), &ctx, &msg, &sig));
-                        #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+                        #[cfg(any(
+                            all(target_os = "macos", feature = "metal-gpu"),
+                            all(target_os = "linux", feature = "rocm-gpu")
+                        ))]
                         if let Some(ref g) = gpu_shake {
                             assert_eq!(g.sign(&sk, &pool, &ctx, &msg, opt, None), exp_sig, "SG GPU mismatch {ps} tc={tc}");
                         }
@@ -104,7 +119,10 @@ fn main() {
                         let sig = sk.sign_fast_pool(&pool, &ctx, &msg, opt, None);
                         assert_eq!(sig, exp_sig, "SG CPU mismatch {ps} tc={tc}");
                         assert!(verify_shake::<Shake128f>(&sk.pk_bytes(), &ctx, &msg, &sig));
-                        #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+                        #[cfg(any(
+                            all(target_os = "macos", feature = "metal-gpu"),
+                            all(target_os = "linux", feature = "rocm-gpu")
+                        ))]
                         if let Some(ref g) = gpu_shake {
                             assert_eq!(g.sign(&sk, &pool, &ctx, &msg, opt, None), exp_sig, "SG GPU mismatch {ps} tc={tc}");
                         }
@@ -128,7 +146,10 @@ fn main() {
                     other => panic!("unexpected parameterSet {other}"),
                 };
                 assert_eq!(got, expect, "SV mismatch {ps} tc={tc} (expected {expect}, got {got})");
-                #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+                #[cfg(any(
+                    all(target_os = "macos", feature = "metal-gpu"),
+                    all(target_os = "linux", feature = "rocm-gpu")
+                ))]
                 if let Some(ref gv) = gpu_verify {
                     let ggot = match ps {
                         "SLH-DSA-SHA2-128s" => gv.verify_batch_sha2::<Sha2_128s>(&pool, &[(&pk, &ctx, &msg, &sig)])[0],

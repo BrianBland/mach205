@@ -18,3 +18,6 @@ pub mod gpu_metal;
 pub mod gpu_metal_shake;
 #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
 pub mod gpu_metal_verify;
+
+#[cfg(all(target_os = "linux", feature = "rocm-gpu"))]
+pub mod gpu_rocm;

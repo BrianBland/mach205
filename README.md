@@ -2,11 +2,11 @@
 
 Zero-dependency (default CPU), 100% NIST FIPS 205 conforming **SLH-DSA** (`SHA2-128s`, `SHA2-128f`, `SHAKE-128s`, `SHAKE-128f`) signing, verification, and high-throughput batch signing & batch verification in Rust.
 
-- **Zero runtime dependencies** for default CPU builds (no `rayon`, no external `sha2` crate; only optional `metal` + `objc` behind `features = ["metal-gpu"]`).
-- **Sub-millisecond `SLH-DSA-SHA2-128s` signing**: **`0.953 ms` stateless** / **`0.853 ms` +top** / **`0.826 ms` +d2** on Apple M4 Max (Metal GPU + 10 P-cores, **`74×–85×`** vs 1T `slh-dsa 0.2.0`), and **`0.980 ms` pure-CPU stateless** (**`0.824 ms`** +d2) on AMD Zen 5 Strix Halo (**`114×–135×`** vs 1T `slh-dsa 0.2.0`).
-- **Sub-100 µs `SLH-DSA-SHA2-128f` signing**: **`80 µs` stateless** (`52.6 µs/sig` Batch=32) on Zen 5 AVX-512 (**`66×`** vs 1T `slh-dsa`), **`160 µs`** (`d=5`) / **`203 µs`** stateless on M4 Max CPU (**`17×–22×`** vs `slh-dsa`).
-- **`SLH-DSA-SHAKE-128s/128f` on Metal GPU & AVX-512**: **`2.44 ms` stateless / `1.798 ms` (+d2)** `SHAKE-128s` and **`443 µs` stateless (`232 µs/sig` Batch=16)** `SHAKE-128f` on M4 Max Metal GPU (**`124×–168×`** vs 1T `slh-dsa`, **`19.4×`** vs 14T `slh-dsa`); **`3.31 ms` stateless / `2.94 ms` (+top)** `SHAKE-128s` and **`179 µs` stateless (`153 µs/sig` Batch=32)** `SHAKE-128f` pure CPU on Zen 5 AVX-512 (**`141×–179×`** vs 1T `slh-dsa`).
-- **Distinct-key batch verification (`verify_batch` / `MetalVerifyEngine`)**: **`868,633 sigs/s` (`1.15 µs/sig`)** `SHA2-128s`, **`265,157 sigs/s`** `SHA2-128f`, **`327,058 sigs/s`** `SHAKE-128s`, **`102,285 sigs/s`** `SHAKE-128f` pure CPU on AMD Zen 5 (**`4.0×–14.8×`** vs 32T `slh-dsa 0.2.0`); **`712,911 sigs/s` (`1.40 µs/sig`)** `SHA2-128s`, **`163,639 sigs/s`** `SHA2-128f`, **`385,907 sigs/s`** `SHAKE-128s`, **`111,080 sigs/s`** `SHAKE-128f` on Apple M4 Max Metal GPU+CPU (**`3.6×–11.1×`** vs 14T `slh-dsa 0.2.0`).
+- **Zero runtime dependencies** for default CPU builds and Linux `rocm-gpu` builds (no `rayon`, no external `sha2` crate; `rocm-gpu` loads `libamdhip64.so`/`libhiprtc.so` via `dlopen`; only optional `metal` + `objc` behind `features = ["metal-gpu"]`).
+- **Sub-millisecond `SLH-DSA-SHA2-128s` signing**: **`0.562 ms` stateless** / **`0.522 ms` +top** / **`0.446 ms` +d2** on AMD Strix Halo (40-CU Radeon 8060S ROCm GPU + Zen 5 CPU, **`198×–250×`** vs 1T `slh-dsa 0.2.0`; **`0.980 ms`** pure-CPU stateless), and **`0.953 ms` stateless** / **`0.826 ms` +d2** on Apple M4 Max (Metal GPU + 10 P-cores, **`74×–85×`** vs 1T `slh-dsa 0.2.0`).
+- **Sub-100 µs `SLH-DSA-SHA2-128f` signing**: **`80 µs` stateless** (`40 µs/sig` ROCm Batch=16 = `25,000`/s) on Strix Halo (**`66×`** vs 1T `slh-dsa`), **`160 µs`** (`d=5`) / **`203 µs`** stateless on M4 Max CPU (**`17×–22×`** vs `slh-dsa`).
+- **`SLH-DSA-SHAKE-128s/128f` on ROCm GPU, Metal GPU & AVX-512**: **`2.18 ms` stateless / `1.609 ms` (+d2)** `SHAKE-128s` and **`179 µs` stateless (`120 µs/sig` Batch=16)** `SHAKE-128f` on AMD Strix Halo (**`240×–326×`** vs 1T `slh-dsa`); **`2.44 ms` stateless / `1.798 ms` (+d2)** `SHAKE-128s` and **`443 µs` stateless (`232 µs/sig` Batch=16)** `SHAKE-128f` on Apple M4 Max Metal GPU (**`124×–168×`** vs 1T `slh-dsa`).
+- **Over 1.28M distinct-key batch verifications/sec (`verify_batch` / `RocmVerifyEngine` / `MetalVerifyEngine`)**: **`1,285,376 sigs/s` (`0.78 µs/sig`, min `0.66 µs`)** `SHA2-128s`, **`369,286 sigs/s`** `SHA2-128f`, **`457,104 sigs/s`** `SHAKE-128s`, **`146,141 sigs/s`** `SHAKE-128f` on AMD Strix Halo ROCm GPU + Zen 5 CPU (**`5.6×–20.7×`** vs 32T `slh-dsa 0.2.0`); **`712,911 sigs/s`** `SHA2-128s`, **`385,907 sigs/s`** `SHAKE-128s` on Apple M4 Max Metal GPU+CPU (**`3.6×–11.1×`** vs 14T `slh-dsa 0.2.0`).
 - **Formally verified & exhaustively fuzzed**: **32 Lean 4.36 theorems** (0 `sorry`), **4,755 CBMC 6.11 checks** (0 failed) directly on mechanically projected production Metal shaders, **152/152 official NIST ACVP FIPS 205** vectors verified on both **aarch64 (CPU+GPU)** and **x86_64 Zen 5** (`40 keyGen`, `56 sigGen`, `56 sigVer` incl. 48 official malformed/negative via `./scripts/run_nist_acvp_full.sh`), **OS-CSPRNG randomized fuzzing** (`tests/fuzz_random.rs`), and **Miri**-audited lock-free `FastPool`.
 
 ---
@@ -57,7 +57,7 @@ Head-to-head on the **exact same 14-thread AMP `FastPool`** (`examples/bench_bat
 
 ---
 
-### 2. AMD Ryzen AI MAX+ 395 — Strix Halo Zen 5 (16c / 32t @ 5.19 GHz, AVX-512 + SHA-NI, Pure CPU)
+### 2. AMD Ryzen AI MAX+ 395 — Strix Halo Zen 5 (16c / 32t @ 5.19 GHz, AVX-512 + SHA-NI, 40-CU Radeon 8060S ROCm GPU)
 
 #### 2a. Single-Signature Latency — `SLH-DSA-SHA2-128s` & `SLH-DSA-SHA2-128f`
 
@@ -68,6 +68,9 @@ Head-to-head on the **exact same 14-thread AMP `FastPool`** (`examples/bench_bat
 | **`mach205` CPU 1T (AVX-512)** | **17.08 ms** (`16.99` min) | **6.5×** | **29.0 µs** (`28` min) | **4.5×** | **1.09 ms** (`1.08` min) | **4.9×** | **77.0 µs** (`77` min) | **4.7×** |
 | **`mach205` CPU multi-core (stateless)** | **0.980 ms** (`0.891` min, 32T pinned) | **113.8×** | *(see 2c Batch table)* | — | **80 µs** (`75` min, 24T pinned) | **66.3×** | *(see 2c Batch table)* | — |
 | **`mach205` CPU multi-core (+cache)** | **0.962 ms** (`top`) / **0.824 ms** (`d=2`) | **115.9× / 135.3×** | *(see 2c Batch table)* | — | **79 µs** (`76` min, d=5, 16T) | **67.1×** | *(see 2c Batch table)* | — |
+| **`mach205` ROCm GPU + CPU (stateless)** | **0.562 ms** (`0.419` min, 24T) | **198.4×** | *(CPU faster for 1x)* | — | *(CPU faster for 1x)* | — | *(CPU faster for 1x)* | — |
+| **`mach205` ROCm GPU + CPU (+cached top)** | **0.522 ms** (`0.489` min, 24T) | **213.6×** | — | — | — | — | — | — |
+| **`mach205` ROCm GPU + CPU (+cache d=2)** | **0.446 ms** (`0.426` min, 24T) | **250.0×** | — | — | — | — | — | — |
 
 #### 2b. Single-Signature Latency — `SLH-DSA-SHAKE-128s` & `SLH-DSA-SHAKE-128f`
 
@@ -78,17 +81,19 @@ Head-to-head on the **exact same 14-thread AMP `FastPool`** (`examples/bench_bat
 | **`mach205` CPU 1T (AVX-512)** | **50.85 ms** (`50.71` min) | **10.3×** | **85.0 µs** (`84` min) | **5.8×** | **2.40 ms** (`2.39` min) | **10.5×** | **209.0 µs** (`208` min) | **6.5×** |
 | **`mach205` CPU multi-core (stateless)** | **3.305 ms** (`3.196` min, 28T) | **158.7×** | *(see 2c Batch table)* | — | **179 µs** (`171` min, 24T pinned) | **141.3×** | *(see 2c Batch table)* | — |
 | **`mach205` CPU multi-core (+cache)** | **2.935 ms** (`2.819` min, top, 28T) | **178.7×** | *(see 2c Batch table)* | — | **211 µs** (`208` min, d=5, 16T) | **119.9×** | *(see 2c Batch table)* | — |
+| **`mach205` ROCm GPU + CPU (stateless)** | **2.184 ms** (`1.570` min, 24T) | **240.1×** | *(CPU faster for 1x)* | — | **180 µs** (`164` min, 16T) | **140.5×** | *(CPU faster for 1x)* | — |
+| **`mach205` ROCm GPU + CPU (+cached)** | **1.800 ms** (`top`) / **1.609 ms** (`d=2`) | **291.3× / 325.9×** | — | — | — | — | — | — |
 
 #### 2c. Batch Signing & Distinct-Key Batch Verification (`mach205` vs. Multi-Threaded `slh-dsa 0.2.0`)
 
-Head-to-head on the **exact same 32-thread pinned `FastPool`** (`examples/bench_batch.rs`): Batch Sign (`B = 32`, stateless) and Distinct-Key Batch Verify (`B = 1,024` for `128f`, `B = 4,096` for `128s`, verifying all verdicts end-to-end).
+Head-to-head on the **exact same pinned `FastPool`** (`examples/bench_batch.rs`): Batch Sign (`B = 16` GPU / `B = 32` CPU, stateless) and Distinct-Key Batch Verify (`B = 1,024` for `128f`, `B = 4,096` for `128s`, verifying all verdicts end-to-end).
 
-| Variant | `slh-dsa` 32T BatchSign | `mach205` 32T CPU BatchSign (stateless) | **MT Sign Speedup** | `slh-dsa` 32T BatchVerify | `mach205` 32T CPU `verify_batch` (AVX-512) | **MT Verify Speedup** |
-|---|---:|---:|---:|---:|---:|---:|
-| **`SHA2-128s`** | 8.68 ms/sig (`115`/s) | **1.011 ms/sig** (`989`/s, min `0.898 ms`) | **8.6×** | 5.02 µs/sig (`199.2k`/s) | **1.15 µs/sig** (**`868.6k`/s**, min `1.08 µs`) | **4.4×** |
-| **`SHA2-128f`** | 251.5 µs/sig (`3,976`/s) | **52.6 µs/sig** (`19,011`/s, min `48.8 µs`) | **4.8×** | 15.03 µs/sig (`66.5k`/s) | **3.77 µs/sig** (**`265.2k`/s**, min `3.15 µs`) | **4.0×** |
-| **`SHAKE-128s`** | 36.96 ms/sig (`27`/s) | **3.341 ms/sig** (`299`/s, min `3.19 ms`) | **11.1×** | 45.31 µs/sig (`22.1k`/s) | **3.06 µs/sig** (**`327.1k`/s**, min `3.02 µs`) | **14.8×** |
-| **`SHAKE-128f`** | 1.637 ms/sig (`611`/s) | **153.1 µs/sig** (`6,534`/s, min `145 µs`) | **10.7×** | 131.57 µs/sig (`7.6k`/s) | **9.78 µs/sig** (**`102.3k`/s**, min `9.46 µs`) | **13.5×** |
+| Variant | `slh-dsa` 32T BatchSign | `mach205` GPU BatchSign (stateless) | **MT Sign Speedup** | `slh-dsa` 32T BatchVerify | `mach205` 32T CPU `verify_batch` | `mach205` `RocmVerifyEngine` (GPU+CPU) | **MT Verify Speedup** |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`SHA2-128s`** | 8.68 ms/sig (`115`/s) | **0.564 ms/sig** (`1,773`/s; `+top`: **`0.490 ms`**) | **15.4×** (`17.7×`) | 5.02 µs/sig (`199.2k`/s) | 1.15 µs/sig (`868.6k`/s, **4.4×**) | **0.78 µs/sig** (**`1,285.4k`/s**, min `0.66 µs`) | **6.5×** |
+| **`SHA2-128f`** | 251.5 µs/sig (`3,976`/s) | **40.0 µs/sig** (`25,000`/s, min `37 µs`) | **6.3×** | 15.03 µs/sig (`66.5k`/s) | 3.77 µs/sig (`265.2k`/s, **4.0×**) | **2.71 µs/sig** (**`369.3k`/s**, min `2.58 µs`) | **5.6×** |
+| **`SHAKE-128s`** | 36.96 ms/sig (`27`/s) | **2.225 ms/sig** (`449`/s, min `1.94 ms`) | **16.6×** | 45.31 µs/sig (`22.1k`/s) | 3.06 µs/sig (`327.1k`/s, **14.8×**) | **2.19 µs/sig** (**`457.1k`/s**, min `2.06 µs`) | **20.7×** |
+| **`SHAKE-128f`** | 1.637 ms/sig (`611`/s) | **120.0 µs/sig** (`8,333`/s, min `102 µs`) | **13.6×** | 131.57 µs/sig (`7.6k`/s) | 9.78 µs/sig (`102.3k`/s, **13.5×**) | **6.84 µs/sig** (**`146.1k`/s**, min `6.75 µs`) | **19.2×** |
 
 ---
 
@@ -144,6 +149,7 @@ src/
 ├── gpu_metal.rs         # Apple Metal GPU SHA2 hybrid signer
 ├── gpu_metal_shake.rs   # Apple Metal GPU SHAKE hybrid signer (bit-interleaved 32-bit)
 └── gpu_metal_verify.rs  # Apple Metal GPU dense staged batch verifier (SHA2 + SHAKE)
+└── gpu_rocm.rs          # Zero-dep AMD ROCm/HIP runtime + GPU sign & batch verify (SHA2 + SHAKE)
 ```
 
 ## Formal Verification & Conformance

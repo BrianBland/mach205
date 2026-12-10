@@ -2,38 +2,65 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# Mechanically translate MSL-only syntax tokens in ../../shaders/slh_sha2.metal
-# into pure C11 for CBMC's industrial C front-end (zero manual transcription).
-python3 - << 'PY'
-import re, pathlib
-src = pathlib.Path("../../shaders/slh_sha2.metal").read_text()
-src = src.replace("#include <metal_stdlib>", "")
-src = src.replace("using namespace metal;", "")
-src = re.sub(r"\[\[[^\]]+\]\]", "", src)
-src = src.replace("constant SlhGpuParams& p", "const SlhGpuParams* p_ptr")
-src = re.sub(r"\bp\.", "p_ptr->", src)
-src = re.sub(r"\b(constant|device|thread|kernel)\b", "", src)
-src = re.sub(r"\buint4\s*\(", "make_uint4(", src)
-src = re.sub(r"\buint\s*\(", "(uint32_t)(", src)
-src = src.replace("sha256_f_reg(p,", "sha256_f_reg(p_ptr,")
-src = src.replace("struct SlhGpuParams", "typedef struct SlhGpuParams")
-src = src.replace("ulong layer_trees[24];\n};", "ulong layer_trees[24];\n} SlhGpuParams;")
-pathlib.Path("slh_sha2_projected.h").write_text(src)
+# Mechanically project production shaders/slh_sha2.metal and shaders/slh_shake.metal
+# into pure C11 headers (zero manual transcription of shader logic!).
+python3 - <<'PY'
+import pathlib, re
 
-# Second projection with RND/RND_Z/SCH overridable for compositional 64-round dataflow wiring check
-wired = src
+def strip_msl(src: str, extra_types=False) -> str:
+    # Remove MSL header and namespace
+    src = src.replace("#include <metal_stdlib>", "")
+    src = src.replace("using namespace metal;", "")
+    # Drop kernel entry points (harness tests device/inline functions & kernel logic directly)
+    idx = src.find("/// Pass 1:")
+    if idx != -1:
+        src = src[:idx]
+    # Replace MSL address-space qualifiers & vector constructors
+    src = re.sub(r'\bconstant\s+SlhGpuParams&\s+p\b', 'const SlhGpuParams* p_ptr', src)
+    src = re.sub(r'\bconstant\s+ShakeGpuParams&\s+p\b', 'const ShakeGpuParams* p_ptr', src)
+    src = re.sub(r'\bconstant\s+', 'const ', src)
+    src = re.sub(r'\bthread\s+', '', src)
+    src = re.sub(r'\bp\.', 'p_ptr->', src)
+    src = re.sub(r'\buint4\(', 'make_uint4(', src)
+    src = re.sub(r'\bulong2\(', 'make_ulong2(', src)
+    src = re.sub(r'\buint\(', '(uint)(', src)
+    src = re.sub(r'\bulong\(', '(ulong)(', src)
+    return src
+
+# 1. Project shaders/slh_sha2.metal
+sha2_src = pathlib.Path("../../shaders/slh_sha2.metal").read_text()
+sha2_c = strip_msl(sha2_src)
+pathlib.Path("slh_sha2_projected.h").write_text(sha2_c)
+
+# Wiring variant for 64-round uninterpreted-oracle trace isomorphism
+wired = sha2_c
+wired = wired.replace("inline uint4 sha256_f_reg(", "inline uint4 sha256_f_reg_wiring(")
+wired = wired.replace("inline uint4 sha256_f_hash_fast(", "inline uint4 sha256_f_hash_fast_wiring(")
+wired = wired.replace("inline void sha256_block_reg(", "inline void sha256_block_reg_wiring(")
+wired = wired.replace("inline uint4 sha256_h_reg(", "inline uint4 sha256_h_reg_wiring(")
+wired = wired.replace("sha256_block_reg(st,", "sha256_block_reg_wiring(st,")
+wired = wired.replace("inline uint rotr32(", "inline uint rotr32_unused(")
+wired = wired.replace("inline uint sigma0(", "inline uint sigma0_unused(")
+wired = wired.replace("inline uint sigma1(", "inline uint sigma1_unused(")
+wired = wired.replace("inline uint4 make_adrs_m0(", "inline uint4 make_adrs_m0_unused(")
+wired = re.sub(r'struct SlhGpuParams \{.*?\};', '', wired, flags=re.S)
 wired = wired.replace("#define RND(", "#ifndef OVERRIDE_RND_WIRING\n#define RND(")
 wired = wired.replace("#define BLOCK16(base)", "#endif\n#define BLOCK16(base)")
-wired = wired.replace("sha256_f_reg(", "sha256_f_reg_wiring(")
-wired = wired.replace("sha256_block_reg(", "sha256_block_reg_wiring(")
-wired = wired.replace("wots_chains_1d_soa(", "wots_chains_1d_soa_wiring(")
-wired = wired.replace("wots_tl_1d_soa(", "wots_tl_1d_soa_wiring(")
-wired = wired.replace("make_adrs_m0(", "make_adrs_m0_wiring(")
-wired = wired.replace("rotr32(", "rotr32_wiring(")
-wired = wired.replace("typedef struct SlhGpuParams", "typedef struct SlhGpuParamsWiring")
-wired = wired.replace("} SlhGpuParams;", "} SlhGpuParamsWiring;")
-wired = wired.replace("const SlhGpuParams*", "const SlhGpuParamsWiring*")
 pathlib.Path("slh_sha2_wiring.h").write_text(wired)
+
+# 2. Project shaders/slh_shake.metal
+shake_src = pathlib.Path("../../shaders/slh_shake.metal").read_text()
+shake_c = strip_msl(shake_src)
+pathlib.Path("slh_shake_projected.h").write_text(shake_c)
 PY
 
-cbmc verify_metal_shader.c --bounds-check --pointer-check --div-by-zero-check
+echo "=== CBMC Verification 1/2: shaders/slh_sha2.metal ==="
+cbmc verify_metal_shader.c \
+    --bounds-check --pointer-check --div-by-zero-check --signed-overflow-check \
+    --unwinding-assertions
+
+echo ""
+echo "=== CBMC Verification 2/2: shaders/slh_shake.metal ==="
+cbmc verify_shake_shader.c \
+    --bounds-check --pointer-check --div-by-zero-check --signed-overflow-check \
+    --unwinding-assertions

@@ -3,7 +3,10 @@ use std::time::{Duration, Instant};
 
 use mach205::params::{Sha2_128f, Sha2_128s};
 use mach205::pool::FastPool;
-use mach205::slh::{CachedTopTree, SlhSigningKey, verify};
+use mach205::slh::{CachedHypertree, CachedTopTree, SlhSigningKey, verify};
+use mach205::slh_shake::{
+    CachedHypertreeShake, Shake128f, Shake128s, ShakeSigningKey, verify_shake,
+};
 
 fn bench<F: FnMut()>(name: &str, min_dur: Duration, min_iters: usize, mut f: F) {
     for _ in 0..3 {
@@ -37,8 +40,6 @@ fn main() {
     let sig_s = sk_s.sign_single_thread(b"", msg, None);
 
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let pool_s = FastPool::new(threads.min(12));
-    let pool_f = FastPool::new(threads.min(10));
 
     println!("=== SLH-DSA-SHA2-128s (7,856 B sig) ===");
     #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
@@ -52,15 +53,36 @@ fn main() {
             bench("128s Metal GPU + 6T CPU (+cached top)", Duration::from_secs(1), 20, || {
                 black_box(gpu.sign(&sk_s, &pool_gpu, b"", msg, None, Some(&cached_s)));
             });
+            let cache_s2 = CachedHypertree::build(&sk_s, 2);
+            bench("128s Metal GPU + 6T CPU (+cache depth=2, 8MB)", Duration::from_secs(1), 20, || {
+                black_box(gpu.sign_cached(&sk_s, &pool_gpu, b"", msg, None, &cache_s2));
+            });
+            let batch_msgs: Vec<&[u8]> = (0..16).map(|_| msg.as_slice()).collect();
+            bench("128s Metal GPU Batch=16 (stateless, /16)", Duration::from_secs(1), 5, || {
+                black_box(gpu.sign_batch(&sk_s, &pool_gpu, b"", &batch_msgs, None));
+            });
+            bench("128s Metal GPU Batch=16 (+cached, /16)", Duration::from_secs(1), 5, || {
+                black_box(gpu.sign_batch(&sk_s, &pool_gpu, b"", &batch_msgs, Some(&cached_s)));
+            });
         }
     }
 
-    bench(&format!("128s CPU FastPool ({}T, stateless)", pool_s.num_threads()), Duration::from_secs(1), 15, || {
-        black_box(sk_s.sign_fast_pool(&pool_s, b"", msg, None, None));
-    });
-    bench(&format!("128s CPU FastPool ({}T, +cached top)", pool_s.num_threads()), Duration::from_secs(1), 15, || {
-        black_box(sk_s.sign_fast_pool(&pool_s, b"", msg, None, Some(&cached_s)));
-    });
+    {
+        let pool_s = if cfg!(target_os = "macos") && threads >= 14 {
+            FastPool::new_amp(10, 4)
+        } else if threads >= 28 {
+            FastPool::new(threads - 4)
+        } else {
+            FastPool::new(threads)
+        };
+        let tag = if cfg!(target_os = "macos") { "AMP, " } else { "" };
+        bench(&format!("128s CPU FastPool ({}T {tag}stateless)", pool_s.num_threads()), Duration::from_secs(1), 15, || {
+            black_box(sk_s.sign_fast_pool(&pool_s, b"", msg, None, None));
+        });
+        bench(&format!("128s CPU FastPool ({}T {tag}+cached top)", pool_s.num_threads()), Duration::from_secs(1), 15, || {
+            black_box(sk_s.sign_fast_pool(&pool_s, b"", msg, None, Some(&cached_s)));
+        });
+    }
     bench("128s CPU 1T", Duration::from_millis(500), 8, || {
         black_box(sk_s.sign_single_thread(b"", msg, None));
     });
@@ -73,13 +95,91 @@ fn main() {
     let sig_f = sk_f.sign_single_thread(b"", msg, None);
 
     println!("\n=== SLH-DSA-SHA2-128f (17,088 B sig) ===");
-    bench(&format!("128f CPU FastPool ({}T, stateless)", pool_f.num_threads()), Duration::from_secs(1), 100, || {
-        black_box(sk_f.sign_fast_pool(&pool_f, b"", msg, None, None));
-    });
+    {
+        let pool_f = FastPool::new(if cfg!(target_os = "macos") { threads.min(10) } else { (threads / 2).max(1) });
+        bench(&format!("128f CPU FastPool ({}T, stateless)", pool_f.num_threads()), Duration::from_secs(1), 100, || {
+            black_box(sk_f.sign_fast_pool(&pool_f, b"", msg, None, None));
+        });
+    }
+    {
+        let pool_f = FastPool::new(if cfg!(target_os = "macos") { threads.min(10) } else { (threads / 2).max(1) });
+        let cache_f5 = CachedHypertree::build_with_pool(&sk_f, 5, &pool_f);
+        bench(&format!("128f CPU FastPool ({}T, +cache d=5, 1.2MB)", pool_f.num_threads()), Duration::from_secs(1), 100, || {
+            black_box(sk_f.sign_fast_pool_cached(&pool_f, b"", msg, None, &cache_f5));
+        });
+    }
     bench("128f CPU 1T", Duration::from_millis(500), 50, || {
         black_box(sk_f.sign_single_thread(b"", msg, None));
     });
     bench("128f Verify (1T)", Duration::from_millis(300), 200, || {
         assert!(black_box(verify::<Sha2_128f>(&pk_f, b"", msg, &sig_f)));
+    });
+
+    let sk_ks = ShakeSigningKey::<Shake128s>::keygen_parallel([0x77; 16], [0x88; 16], [0x99; 16]);
+    let pk_ks = sk_ks.pk_bytes();
+    let sig_ks = sk_ks.sign_single_thread(b"", msg, None);
+    let cache_ks1 = CachedHypertreeShake::build(&sk_ks, 1);
+
+    println!("\n=== SLH-DSA-SHAKE-128s (7,856 B sig) ===");
+    #[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+    {
+        if let Ok(gpu_k) = mach205::gpu_metal_shake::MetalShakeEngine::new() {
+            let pool_gpu = FastPool::new(threads.min(6));
+            println!("Metal GPU (SHAKE): {}", gpu_k.device_name());
+            bench("SHAKE-128s Metal GPU + 6T CPU (stateless)", Duration::from_secs(1), 15, || {
+                black_box(gpu_k.sign(&sk_ks, &pool_gpu, b"", msg, None, None));
+            });
+            bench("SHAKE-128s Metal GPU + 6T CPU (+cached top)", Duration::from_secs(1), 15, || {
+                black_box(gpu_k.sign(&sk_ks, &pool_gpu, b"", msg, None, Some(&cache_ks1)));
+            });
+            let batch_msgs: Vec<&[u8]> = (0..16).map(|_| msg.as_slice()).collect();
+            bench("SHAKE-128s Metal GPU Batch=16 (stateless, /16)", Duration::from_secs(1), 3, || {
+                black_box(gpu_k.sign_batch(&sk_ks, &pool_gpu, b"", &batch_msgs, None));
+            });
+        }
+    }
+    {
+        let pool_ks = if cfg!(target_os = "macos") && threads >= 14 {
+            FastPool::new_amp(10, 4)
+        } else if threads >= 28 {
+            FastPool::new(threads - 4)
+        } else {
+            FastPool::new(threads)
+        };
+        let tag = if cfg!(target_os = "macos") { "AMP, " } else { "" };
+        bench(&format!("SHAKE-128s CPU FastPool ({}T {tag}stateless)", pool_ks.num_threads()), Duration::from_secs(1), 10, || {
+            black_box(sk_ks.sign_fast_pool(&pool_ks, b"", msg, None, None));
+        });
+        bench(&format!("SHAKE-128s CPU FastPool ({}T {tag}+cached top)", pool_ks.num_threads()), Duration::from_secs(1), 10, || {
+            black_box(sk_ks.sign_fast_pool(&pool_ks, b"", msg, None, Some(&cache_ks1)));
+        });
+    }
+    bench("SHAKE-128s CPU 1T", Duration::from_millis(500), 4, || {
+        black_box(sk_ks.sign_single_thread(b"", msg, None));
+    });
+    bench("SHAKE-128s Verify (1T)", Duration::from_millis(300), 100, || {
+        assert!(black_box(verify_shake::<Shake128s>(&pk_ks, b"", msg, &sig_ks)));
+    });
+
+    let sk_kf = ShakeSigningKey::<Shake128f>::keygen_parallel([0xaa; 16], [0xbb; 16], [0xcc; 16]);
+    let pk_kf = sk_kf.pk_bytes();
+    let sig_kf = sk_kf.sign_single_thread(b"", msg, None);
+
+    println!("\n=== SLH-DSA-SHAKE-128f (17,088 B sig) ===");
+    {
+        let pool_kf = FastPool::new(if cfg!(target_os = "macos") { threads.min(10) } else { (threads / 2).max(1) });
+        let cache_kf5 = CachedHypertreeShake::build_with_pool(&sk_kf, 5, &pool_kf);
+        bench(&format!("SHAKE-128f CPU FastPool ({}T, stateless)", pool_kf.num_threads()), Duration::from_secs(1), 50, || {
+            black_box(sk_kf.sign_fast_pool(&pool_kf, b"", msg, None, None));
+        });
+        bench(&format!("SHAKE-128f CPU FastPool ({}T, +cache d=5)", pool_kf.num_threads()), Duration::from_secs(1), 50, || {
+            black_box(sk_kf.sign_fast_pool(&pool_kf, b"", msg, None, Some(&cache_kf5)));
+        });
+    }
+    bench("SHAKE-128f CPU 1T", Duration::from_millis(500), 20, || {
+        black_box(sk_kf.sign_single_thread(b"", msg, None));
+    });
+    bench("SHAKE-128f Verify (1T)", Duration::from_millis(300), 100, || {
+        assert!(black_box(verify_shake::<Shake128f>(&pk_kf, b"", msg, &sig_kf)));
     });
 }

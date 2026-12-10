@@ -967,3 +967,25 @@ pub fn verify_shake<P: Sha2Cat1Params>(
 
     shake_node_to_bytes(current_node) == pk_root
 }
+
+/// Parallel batch verification of independent FIPS 205 `SLH-DSA-SHAKE` signatures using `FastPool`.
+/// Ideal for blockchain block verification (each item is `(pk, ctx, msg, sig)`).
+pub fn verify_batch_shake<P: Sha2Cat1Params>(
+    pool: &FastPool,
+    items: &[(&[u8; 32], &[u8], &[u8], &[u8])],
+) -> Vec<bool> {
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut results = vec![false; n];
+    let res_ptr = results.as_mut_ptr() as usize;
+    pool.run_tasks(n, &|i| {
+        let (pk, ctx, msg, sig) = items[i];
+        let ok = verify_shake::<P>(pk, ctx, msg, sig);
+        unsafe {
+            *(res_ptr as *mut bool).add(i) = ok;
+        }
+    });
+    results
+}

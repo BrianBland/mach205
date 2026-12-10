@@ -1,0 +1,251 @@
+//! OS-CSPRNG randomized differential fuzz suite against `fips205 0.5.0` and `slh-dsa 0.2.0`.
+//! Uses real OS entropy (`/dev/urandom` on Unix, with timestamp/PID fallback) on every run —
+//! covering random keys, random message sizes (0 B..16 KB), random contexts (0..=255 B plus
+//! rejected 256 B), random hedged `opt_rand`, CPU 1T / FastPool / `CachedHypertree` / `verify_batch`,
+//! Metal GPU (including batch chunk boundaries 1, 16, 17), and structural tamper mutations!
+
+use fips205::traits::{SerDes, Signer as FipsSigner, Verifier as FipsVerifier};
+use mach205::params::{Sha2_128f, Sha2_128s};
+use mach205::pool::FastPool;
+use mach205::slh::{CachedHypertree, SlhSigningKey, verify, verify_batch};
+use mach205::slh_shake::{
+    CachedHypertreeShake, Shake128f, Shake128s, ShakeSigningKey, verify_batch_shake, verify_shake,
+};
+use slh_dsa::{SigningKey as SlhDsaSk, VerifyingKey as SlhDsaVk};
+use std::io::Read;
+
+struct OsRng {
+    state: u64,
+}
+
+impl OsRng {
+    fn from_os() -> Self {
+        let mut buf = [0u8; 8];
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            let _ = f.read_exact(&mut buf);
+        } else {
+            let t = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0x9E37_79B9_7F4A_7C15);
+            buf = (t ^ (std::process::id() as u64)).to_le_bytes();
+        }
+        let s = u64::from_le_bytes(buf);
+        Self { state: if s == 0 { 0xCAFE_BABE_DEAD_BEEF } else { s } }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.state = x;
+        x
+    }
+
+    fn fill(&mut self, dst: &mut [u8]) {
+        for chunk in dst.chunks_mut(8) {
+            let v = self.next_u64().to_le_bytes();
+            chunk.copy_from_slice(&v[..chunk.len()]);
+        }
+    }
+
+    fn bytes(&mut self, len: usize) -> Vec<u8> {
+        let mut v = vec![0u8; len];
+        self.fill(&mut v);
+        v
+    }
+
+    fn arr16(&mut self) -> [u8; 16] {
+        let mut a = [0u8; 16];
+        self.fill(&mut a);
+        a
+    }
+}
+
+#[test]
+fn os_random_fuzz_all_four_cat1_variants() {
+    let mut rng = OsRng::from_os();
+    let pool = FastPool::new(8);
+
+    // 1. SLH-DSA-SHA2-128s (random keys, random messages up to 16 KB, ctx 0..=255, hedged + det)
+    for case in 0..8usize {
+        let sk_seed = rng.arr16();
+        let sk_prf = rng.arr16();
+        let pk_seed = rng.arr16();
+        let sk = SlhSigningKey::<Sha2_128s>::keygen_parallel(sk_seed, sk_prf, pk_seed);
+        let pk = sk.pk_bytes();
+
+        let fsk = fips205::slh_dsa_sha2_128s::PrivateKey::try_from_bytes(sk.sk_bytes()).unwrap();
+        let fpk = fips205::slh_dsa_sha2_128s::PublicKey::try_from_bytes(pk).unwrap();
+
+        let msg_len = match case {
+            0 => 0,
+            1 => 16_384,
+            _ => (rng.next_u64() % 4096) as usize,
+        };
+        let ctx_len = match case {
+            0 => 0,
+            1 => 255, // exact FIPS 205 upper boundary!
+            _ => (rng.next_u64() % 256) as usize,
+        };
+        let msg = rng.bytes(msg_len);
+        let ctx = rng.bytes(ctx_len);
+
+        let sig_fast = sk.sign_fast_pool(&pool, &ctx, &msg, None, None);
+        let fips_sig = fsk.try_sign(&msg, &ctx, false).unwrap();
+        assert_eq!(sig_fast.as_slice(), fips_sig.as_slice(), "SHA2-128s fips205 mismatch (case {case})");
+
+        let slh_sk = SlhDsaSk::<slh_dsa::Sha2_128s>::try_from(sk.sk_bytes().as_slice()).unwrap();
+        let slh_sig = slh_sk.try_sign_with_context(&msg, &ctx, None).unwrap();
+        assert_eq!(sig_fast.as_slice(), slh_sig.to_bytes().as_slice(), "SHA2-128s slh-dsa mismatch");
+        assert!(fpk.verify(&msg, &sig_fast.clone().try_into().unwrap(), &ctx));
+        assert!(verify::<Sha2_128s>(&pk, &ctx, &msg, &sig_fast));
+
+        // Boundary: ctx len 256 must be rejected by verify
+        let bad_ctx = vec![0u8; 256];
+        assert!(!verify::<Sha2_128s>(&pk, &bad_ctx, &msg, &sig_fast));
+
+        // Structural tamper fuzzing: flip a random bit in R, FORS, WOTS, and Merkle auth
+        for &(lo, hi) in &[(0usize, 16usize), (16, 2928), (2928, 3488), (3488, 7856)] {
+            let mut bad = sig_fast.clone();
+            let pos = lo + (rng.next_u64() as usize) % (hi - lo);
+            bad[pos] ^= 1u8 << (rng.next_u64() % 8);
+            assert!(!verify::<Sha2_128s>(&pk, &ctx, &msg, &bad));
+        }
+
+        // Hedged random opt_rand matches single-thread & verifies in fips205 + slh-dsa!
+        let opt = rng.arr16();
+        let hedged = sk.sign_fast_pool(&pool, &ctx, &msg, Some(opt), None);
+        assert_eq!(hedged, sk.sign_single_thread(&ctx, &msg, Some(opt)));
+        assert!(fpk.verify(&msg, &hedged.clone().try_into().unwrap(), &ctx));
+        let slh_vk = SlhDsaVk::<slh_dsa::Sha2_128s>::try_from(pk.as_slice()).unwrap();
+        let slh_h = slh_dsa::Signature::<slh_dsa::Sha2_128s>::try_from(hedged.as_slice()).unwrap();
+        assert!(slh_vk.try_verify_with_context(&msg, &ctx, &slh_h).is_ok());
+    }
+
+    // 2. SLH-DSA-SHA2-128f (32 random keys/msgs/contexts + verify_batch + CachedHypertree d=4)
+    let mut batch_pks = Vec::new();
+    let mut batch_ctxs = Vec::new();
+    let mut batch_msgs = Vec::new();
+    let mut batch_sigs = Vec::new();
+    for case in 0..32usize {
+        let sk_seed = rng.arr16();
+        let sk_prf = rng.arr16();
+        let pk_seed = rng.arr16();
+        let sk = SlhSigningKey::<Sha2_128f>::keygen_parallel(sk_seed, sk_prf, pk_seed);
+        let pk = sk.pk_bytes();
+        let fsk = fips205::slh_dsa_sha2_128f::PrivateKey::try_from_bytes(sk.sk_bytes()).unwrap();
+        let _ = fips205::slh_dsa_sha2_128f::PublicKey::try_from_bytes(pk).unwrap();
+
+        let mlen = if case == 0 { 0 } else { (rng.next_u64() % 2048) as usize };
+        let clen = if case == 1 { 255 } else { (rng.next_u64() % 64) as usize };
+        let msg = rng.bytes(mlen);
+        let ctx = rng.bytes(clen);
+        let sig = sk.sign_fast_pool(&pool, &ctx, &msg, None, None);
+        assert_eq!(sig.as_slice(), fsk.try_sign(&msg, &ctx, false).unwrap().as_slice());
+        if case == 0 {
+            let cache = CachedHypertree::build_with_pool(&sk, 4, &pool);
+            assert_eq!(sk.sign_fast_pool_cached(&pool, &ctx, &msg, None, &cache), sig);
+        }
+        batch_pks.push(pk);
+        batch_ctxs.push(ctx);
+        batch_msgs.push(msg);
+        batch_sigs.push(sig);
+    }
+    // Tamper 1 signature in the batch and check verify_batch catches it exactly!
+    batch_sigs[17][500] ^= 0x80;
+    let items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = (0..32)
+        .map(|i| (&batch_pks[i], batch_ctxs[i].as_slice(), batch_msgs[i].as_slice(), batch_sigs[i].as_slice()))
+        .collect();
+    let results = verify_batch::<Sha2_128f>(&pool, &items);
+    for (i, &ok) in results.iter().enumerate() {
+        assert_eq!(ok, i != 17, "verify_batch mismatch at {i}");
+    }
+
+    // 3. SLH-DSA-SHAKE-128s (6 random keys/msgs/contexts, including ctx=255)
+    for case in 0..6usize {
+        let sk_seed = rng.arr16();
+        let sk_prf = rng.arr16();
+        let pk_seed = rng.arr16();
+        let sk = ShakeSigningKey::<Shake128s>::keygen_parallel(sk_seed, sk_prf, pk_seed);
+        let pk = sk.pk_bytes();
+        let fsk = fips205::slh_dsa_shake_128s::PrivateKey::try_from_bytes(sk.sk_bytes()).unwrap();
+        let _ = fips205::slh_dsa_shake_128s::PublicKey::try_from_bytes(pk).unwrap();
+        let mlen = if case == 0 { 0 } else { (rng.next_u64() % 4096) as usize };
+        let clen = if case == 1 { 255 } else { (rng.next_u64() % 128) as usize };
+        let msg = rng.bytes(mlen);
+        let ctx = rng.bytes(clen);
+        let sig = sk.sign_fast_pool(&pool, &ctx, &msg, None, None);
+        assert_eq!(sig.as_slice(), fsk.try_sign(&msg, &ctx, false).unwrap().as_slice());
+        assert!(verify_shake::<Shake128s>(&pk, &ctx, &msg, &sig));
+    }
+
+    // 4. SLH-DSA-SHAKE-128f (24 random keys/msgs + verify_batch_shake + CachedHypertreeShake d=4)
+    let mut k_pks = Vec::new();
+    let mut k_ctxs = Vec::new();
+    let mut k_msgs = Vec::new();
+    let mut k_sigs = Vec::new();
+    for case in 0..24usize {
+        let sk_seed = rng.arr16();
+        let sk_prf = rng.arr16();
+        let pk_seed = rng.arr16();
+        let sk = ShakeSigningKey::<Shake128f>::keygen_parallel(sk_seed, sk_prf, pk_seed);
+        let pk = sk.pk_bytes();
+        let fsk = fips205::slh_dsa_shake_128f::PrivateKey::try_from_bytes(sk.sk_bytes()).unwrap();
+        let _ = fips205::slh_dsa_shake_128f::PublicKey::try_from_bytes(pk).unwrap();
+        let mlen = (rng.next_u64() % 2048) as usize;
+        let clen = (rng.next_u64() % 64) as usize;
+        let msg = rng.bytes(mlen);
+        let ctx = rng.bytes(clen);
+        let sig = sk.sign_fast_pool(&pool, &ctx, &msg, None, None);
+        assert_eq!(sig.as_slice(), fsk.try_sign(&msg, &ctx, false).unwrap().as_slice());
+        if case == 0 {
+            let cache = CachedHypertreeShake::build_with_pool(&sk, 4, &pool);
+            assert_eq!(sk.sign_fast_pool(&pool, &ctx, &msg, None, Some(&cache)), sig);
+        }
+        k_pks.push(pk);
+        k_ctxs.push(ctx);
+        k_msgs.push(msg);
+        k_sigs.push(sig);
+    }
+    k_sigs[11][1234] ^= 0x01;
+    let k_items: Vec<(&[u8; 32], &[u8], &[u8], &[u8])> = (0..24)
+        .map(|i| (&k_pks[i], k_ctxs[i].as_slice(), k_msgs[i].as_slice(), k_sigs[i].as_slice()))
+        .collect();
+    let k_res = verify_batch_shake::<Shake128f>(&pool, &k_items);
+    for (i, &ok) in k_res.iter().enumerate() {
+        assert_eq!(ok, i != 11, "verify_batch_shake mismatch at {i}");
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "metal-gpu"))]
+#[test]
+fn os_random_fuzz_metal_gpu_chunk_boundaries() {
+    use mach205::gpu_metal::MetalSlhEngine;
+    use mach205::gpu_metal_shake::MetalShakeEngine;
+
+    let mut rng = OsRng::from_os();
+    let gpu_sha2 = MetalSlhEngine::new().expect("MetalSlhEngine must initialize on macOS GPU");
+    let gpu_shake = MetalShakeEngine::new().expect("MetalShakeEngine must initialize on macOS GPU");
+    let pool10 = FastPool::new(10);
+
+    // Test chunk boundary batch sizes 1, 16, 17 with distinct OS-random messages!
+    let sk_s = SlhSigningKey::<Sha2_128s>::keygen_parallel(rng.arr16(), rng.arr16(), rng.arr16());
+    let sk_ks = ShakeSigningKey::<Shake128s>::keygen_parallel(rng.arr16(), rng.arr16(), rng.arr16());
+    let msgs_owned: Vec<Vec<u8>> = (0..17).map(|i| rng.bytes(i * 37 + 5)).collect();
+    let msgs: Vec<&[u8]> = msgs_owned.iter().map(|v| v.as_slice()).collect();
+
+    for &b in &[1usize, 16, 17] {
+        let s2 = gpu_sha2.sign_batch(&sk_s, &pool10, b"fuzz", &msgs[..b], None);
+        assert_eq!(s2.len(), b);
+        for i in 0..b {
+            assert_eq!(s2[i], sk_s.sign_fast_pool(&pool10, b"fuzz", msgs[i], None, None));
+        }
+        let sk_b = gpu_shake.sign_batch(&sk_ks, &pool10, b"fuzz", &msgs[..b], None);
+        assert_eq!(sk_b.len(), b);
+        for i in 0..b {
+            assert_eq!(sk_b[i], sk_ks.sign_fast_pool(&pool10, b"fuzz", msgs[i], None, None));
+        }
+    }
+}

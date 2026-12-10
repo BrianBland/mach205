@@ -263,13 +263,14 @@ fn differential_metal_gpu_sha2_and_shake() {
     let sk_s = SlhSigningKey::<Sha2_128s>::keygen_parallel([0x11; 16], [0x22; 16], [0x33; 16]);
     let ref_s = sk_s.sign_single_thread(b"", msg, None);
     let c1_s = CachedTopTree::build(&sk_s);
-    let ht2_s = CachedHypertree::build_with_pool(&sk_s, 1, &pool);
+    let pool10 = FastPool::new(10);
+    let ht2_s = CachedHypertree::build_with_pool(&sk_s, 2, &pool10);
     assert_eq!(gpu_sha2.sign(&sk_s, &pool, b"", msg, None, None), ref_s);
     assert_eq!(gpu_sha2.sign(&sk_s, &pool, b"", msg, None, Some(&c1_s)), ref_s);
-    let pool10 = FastPool::new(10);
     assert_eq!(gpu_sha2.sign(&sk_s, &pool10, b"", msg, None, None), ref_s);
     assert_eq!(gpu_sha2.sign(&sk_s, &pool10, b"", msg, None, Some(&c1_s)), ref_s);
     assert_eq!(gpu_sha2.sign_cached(&sk_s, &pool, b"", msg, None, &ht2_s), ref_s);
+    assert_eq!(gpu_sha2.sign_cached(&sk_s, &pool10, b"", msg, None, &ht2_s), ref_s);
     let batch_msgs: Vec<&[u8]> = vec![msg, b"second msg", b"third msg", b""];
     let batch_sigs = gpu_sha2.sign_batch(&sk_s, &pool, b"", &batch_msgs, None);
     for (m, s) in batch_msgs.iter().zip(batch_sigs.iter()) {
@@ -285,5 +286,19 @@ fn differential_metal_gpu_sha2_and_shake() {
     let kbatch_sigs = gpu_shake.sign_batch(&sk_ks, &pool, b"", &batch_msgs, None);
     for (m, s) in batch_msgs.iter().zip(kbatch_sigs.iter()) {
         assert_eq!(*s, sk_ks.sign_fast_pool(&pool, b"", m, None, None));
+    }
+
+    // SHA2-128f & SHAKE-128f on Metal GPU (stateless, cached d=5, and batch=4)
+    let sk_f = SlhSigningKey::<Sha2_128f>::keygen_parallel([0x21; 16], [0x22; 16], [0x23; 16]);
+    let ref_f = sk_f.sign_single_thread(b"ctx", msg, Some([0x99; 16]));
+    assert_eq!(gpu_sha2.sign(&sk_f, &pool, b"ctx", msg, Some([0x99; 16]), None), ref_f);
+    let sk_kf = ShakeSigningKey::<Shake128f>::keygen_parallel([0x41; 16], [0x42; 16], [0x43; 16]);
+    let ref_kf = sk_kf.sign_single_thread(b"ctx", msg, Some([0x77; 16]));
+    let ht5_kf = CachedHypertreeShake::build_with_pool(&sk_kf, 5, &pool);
+    assert_eq!(gpu_shake.sign(&sk_kf, &pool, b"ctx", msg, Some([0x77; 16]), None), ref_kf);
+    assert_eq!(gpu_shake.sign(&sk_kf, &pool, b"ctx", msg, Some([0x77; 16]), Some(&ht5_kf)), ref_kf);
+    let kf_batch = gpu_shake.sign_batch(&sk_kf, &pool, b"", &batch_msgs, None);
+    for (m, s) in batch_msgs.iter().zip(kf_batch.iter()) {
+        assert_eq!(*s, sk_kf.sign_fast_pool(&pool, b"", m, None, None));
     }
 }

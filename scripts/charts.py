@@ -323,6 +323,7 @@ def generate_all() -> None:
         ("mach205 GPU +d2", 0.826, "mach_gpu", True),
         ("mach205 GPU stateless", 0.953, "mach_gpu", True),
         ("rust-pq Metal GPU", 1.38, "rustpq", False),
+        ("mach205 CPU 14T +d2", 2.434, "mach_cpu", True),
         ("mach205 CPU 14T", 2.93, "mach_cpu", True),
         ("fastslhdsa 10T +d2", 3.01, "fastslh", False),
         ("fastslhdsa 14T stateless", 3.65, "fastslh", False),
@@ -340,6 +341,7 @@ def generate_all() -> None:
         ("mach205 GPU +d2", 1.798, "mach_gpu", True),
         ("mach205 GPU stateless", 2.44, "mach_gpu", True),
         ("rust-pq Metal GPU", 4.46, "rustpq", False),
+        ("mach205 CPU 14T +d2", 8.635, "mach_cpu", True),
         ("mach205 CPU 14T", 12.2, "mach_cpu", True),
         ("fastslhdsa 14T +d2", 13.98, "fastslh", False),
         ("fastslhdsa 14T stateless", 15.14, "fastslh", False),
@@ -382,11 +384,12 @@ def generate_all() -> None:
         ("mach205 ROCm +top", 0.440, "mach_gpu", True),
         ("mach205 ROCm stateless", 0.490, "mach_gpu", True),
         ("fastslhdsa 28T +d2", 0.743, "fastslh", False),
+        ("mach205 CPU 28T +d2", 0.810, "mach_cpu", True),
         ("mach205 CPU 28T +top", 0.842, "mach_cpu", True),
         ("mach205 CPU 28T stateless", 0.939, "mach_cpu", True),
         ("fastslhdsa 28T stateless", 0.990, "fastslh", False),
         ("fastslhdsa 1T", 12.94, "fastslh", False),
-        ("mach205 CPU 1T AVX-512", 14.49, "mach_cpu", True),
+        ("mach205 CPU 1T AVX-512", 14.18, "mach_cpu", True),
         ("slh-dsa 0.2.0 (1T)", 111.5, "other", False),
         ("fips205 0.5.0 (1T)", 193.6, "other", False),
     ]
@@ -395,6 +398,7 @@ def generate_all() -> None:
         ("mach205 ROCm +top", 1.344, "mach_gpu", True),
         ("mach205 ROCm stateless", 1.537, "mach_gpu", True),
         ("fastslhdsa 28T +d2", 2.300, "fastslh", False),
+        ("mach205 CPU 28T +d2", 2.439, "mach_cpu", True),
         ("mach205 CPU 28T +top", 2.734, "mach_cpu", True),
         ("fastslhdsa 28T stateless", 3.073, "fastslh", False),
         ("mach205 CPU 28T stateless", 3.148, "mach_cpu", True),
@@ -406,7 +410,7 @@ def generate_all() -> None:
 
     # 4. AMD Strix Halo Zen 5 + Radeon 8060S — Verify (1T latency & Distinct-Key Batch Verify)
     z5_v_1t = [
-        ("mach205 1T", "mach_gpu", [29.0, 77.0, 68.0, 176.0]),
+        ("mach205 1T", "mach_gpu", [25.0, 71.0, 68.0, 176.0]),
         ("fastslhdsa 1T", "fastslh", [26.5, 64.3, 65.4, 170.1]),
         ("slh-dsa 1T", "other", [130.6, 361.3, 488.8, 1362.7]),
         ("fips205 1T", "mach_port", [199.4, 556.3, 1389.8, 3888.4]),

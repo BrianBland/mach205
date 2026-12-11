@@ -23,7 +23,7 @@ Hardware: 10 P-cores + 4 E-cores, ARMv8 `sha2`/`sha3`, 32-core Metal GPU.
 | `rust-pq 0.2.0` (`parallel`, MT) | 3.73 ms (14T) | 18.8× | *(see 1c)* | — | 368 µs (14T) | 9.6× | *(see 1c)* | — |
 | `fastslhdsa 0.1.0` (MT, unhardened†) | 3.65 ms (14T; `3.01` +d2) | 19.2× | *(see 1c)* | — | 264 µs (10T; `175` +d2) | 13.3× | *(see 1c)* | — |
 | **`mach205` CPU multi-core (stateless)** | **2.93 ms** (`2.84` min, 14T) | **23.9×** | *(see 1c)* | — | **203 µs** (`181` min, 10T) | **17.3×** | *(see 1c)* | — |
-| **`mach205` CPU multi-core (+cache)** | **2.55 ms** (`2.46` min, top) | **27.5×** | *(see 1c)* | — | **160 µs** (`146` min, d=5) | **22.0×** | *(see 1c)* | — |
+| **`mach205` CPU multi-core (+cache)** | **2.55 ms** (`top`) / **2.43 ms** (`d=2`, 14T) | **27.5× / 28.8×** | *(see 1c)* | — | **160 µs** (`146` min, d=5) | **22.0×** | *(see 1c)* | — |
 | `rust-pq 0.2.0` (`slhdsa-metal` GPU) | 1.38 ms | 50.8× | — | — | 476 µs | 7.4× | — | — |
 | **`mach205` Metal GPU + 10T (stateless)** | **0.953 ms** (`0.909` min) | **73.6×** | *(CPU faster for 1×)* | — | *(CPU faster for 1×)* | — | *(CPU faster for 1×)* | — |
 | **`mach205` Metal GPU + 10T (+cached top)** | **0.853 ms** (`0.797` min) | **82.2×** | — | — | — | — | — | — |
@@ -42,7 +42,7 @@ Hardware: 10 P-cores + 4 E-cores, ARMv8 `sha2`/`sha3`, 32-core Metal GPU.
 | `rust-pq 0.2.0` (`parallel`, MT) | 16.64 ms (14T) | 18.1× | *(see 1c)* | — | 1.39 ms (14T) | 10.3× | *(see 1c)* | — |
 | `fastslhdsa 0.1.0` (MT, unhardened†) | 15.14 ms (14T; `13.98` +d2) | 19.9× | *(see 1c)* | — | 950 µs (10T) | 15.1× | *(see 1c)* | — |
 | **`mach205` CPU multi-core (stateless)** | **12.2 ms** (`11.6` min, 14T) | **24.7×** | *(see 1c)* | — | **654 µs** (`639` min, 10T) | **21.9×** | *(see 1c)* | — |
-| **`mach205` CPU multi-core (+cache)** | **10.4 ms** (`10.1` min, top) | **29.0×** | *(see 1c)* | — | **571 µs** (`514` min, d=5) | **25.0×** | *(see 1c)* | — |
+| **`mach205` CPU multi-core (+cache)** | **10.4 ms** (`top`) / **8.64 ms** (`d=2`, 14T) | **29.0× / 34.9×** | *(see 1c)* | — | **571 µs** (`514` min, d=5) | **25.0×** | *(see 1c)* | — |
 | `rust-pq 0.2.0` (`slhdsa-metal` GPU) | 4.46 ms | 67.6× | — | — | 801 µs | 17.9× | — | — |
 | **`mach205` Metal GPU (stateless)** | **2.44 ms** (`2.37` min, 14T) | **123.6×** | *(CPU faster for 1×)* | — | **443 µs** (`396` min, 10T) | **32.3×** | *(CPU faster for 1×)* | — |
 | **`mach205` Metal GPU (+cached)** | **2.10 ms** (`top`) / **1.798 ms** (`d=2`) | **143.6× / 167.7×** | — | — | **424 µs** (`370` min, d=5) | **33.7×** | — | — |
@@ -72,11 +72,11 @@ Hardware: 16c / 32t Zen 5 @ 5.19 GHz, AVX-512 + SHA-NI, 40-CU Radeon 8060S (`gfx
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `fips205 0.5.0` (`+sha2/asm`) | 193.6 ms | 0.58× | 199.4 µs | 0.65× | 9.65 ms | 0.55× | 556.3 µs | 0.65× |
 | **`slh-dsa 0.2.0` (`+sha2/asm`, ref)** | **111.5 ms** | **1.0×** | **130.6 µs** | **1.0×** | **5.30 ms** | **1.0×** | **361.3 µs** | **1.0×** |
-| **`mach205` CPU 1T (AVX-512 + 4w SHA-NI)** | **14.49 ms** (`14.40` min) | **7.7×** | **29.0 µs** (`28` min) | **4.5×** | **0.812 ms** (`0.806` min) | **6.5×** | **77.0 µs** (`77` min) | **4.7×** |
-| `fastslhdsa 0.1.0` (1T, unhardened†) | **12.94 ms** (`24.3` hard.) | **8.6×** | **26.5 µs** (`23.4` min) | **4.9×** | **0.739 ms** (`1.49` hard.) | **7.2×** | **64.3 µs** (`63.4` min) | **5.6×** |
+| **`mach205` CPU 1T (AVX-512 + 4w SHA-NI)** | **14.18 ms** (`14.11` min) | **7.9×** | **25.0 µs** (`23` min) | **5.2×** | **0.812 ms** (`0.806` min) | **6.5×** | **71.0 µs** (`70` min) | **5.1×** |
+| `fastslhdsa 0.1.0` (1T, unhardened†) | **12.94 ms** (`24.3` hard.) | **8.6×** | 26.5 µs (`23.4` min) | 4.9× | **0.739 ms** (`1.49` hard.) | **7.2×** | **64.3 µs** (`63.4` min) | **5.6×** |
 | `fastslhdsa 0.1.0` (MT, unhardened†) | 0.990 ms (28T; `0.743` +d2) | 112.6× | *(see 2c)* | — | **70.4 µs** (16T) | **75.3×** | *(see 2c)* | — |
 | **`mach205` CPU multi-core (stateless)** | **0.939 ms** (`0.880` min, 28T pinned) | **118.7×** | *(see 2c)* | — | **71 µs** (`69` min, 16T) | **74.6×** | *(see 2c)* | — |
-| **`mach205` CPU multi-core (+cache)** | **0.842 ms** (`top`, 28T) | **132.4×** | *(see 2c)* | — | **66 µs** (`64` min, d=5, 16T) | **80.3×** | *(see 2c)* | — |
+| **`mach205` CPU multi-core (+cache)** | **0.842 ms** (`top`) / **0.810 ms** (`d=2`, 28T) | **132.4× / 137.7×** | *(see 2c)* | — | **66 µs** (`64` min, d=5, 16T) | **80.3×** | *(see 2c)* | — |
 | **`mach205` ROCm GPU + CPU (stateless)** | **0.490 ms** (`0.435` min, 24T) | **227.6×** | *(CPU faster for 1×)* | — | *(CPU faster for 1×)* | — | *(CPU faster for 1×)* | — |
 | **`mach205` ROCm GPU + CPU (+cached top)** | **0.440 ms** (`0.413` min, 24T) | **253.4×** | — | — | — | — | — | — |
 | **`mach205` ROCm GPU + CPU (+cache d=2)** | **0.371 ms** (`0.324` min, 24T) | **300.5×** | — | — | — | — | — | — |
@@ -91,7 +91,7 @@ Hardware: 16c / 32t Zen 5 @ 5.19 GHz, AVX-512 + SHA-NI, 40-CU Radeon 8060S (`gfx
 | `fastslhdsa 0.1.0` (1T, unhardened†) | **45.57 ms** (`85.2` hard.) | **11.5×** | **65.4 µs** (`65.1` min) | **7.5×** | 2.37 ms (`4.87` hard.) | 10.7× | **170.1 µs** (`168.5` min) | **8.0×** |
 | `fastslhdsa 0.1.0` (MT, unhardened†) | **3.073 ms** (28T; `2.300` +d2) | **170.6×** | *(see 2c)* | — | 228 µs (16T) | 110.9× | *(see 2c)* | — |
 | **`mach205` CPU multi-core (stateless)** | **3.148 ms** (`3.054` min, 28T) | **166.6×** | *(see 2c)* | — | **179 µs** (`171` min, 24T pinned) | **141.3×** | *(see 2c)* | — |
-| **`mach205` CPU multi-core (+cache)** | **2.734 ms** (`2.702` min, top, 28T) | **191.8×** | *(see 2c)* | — | **211 µs** (`207` min, d=5, 16T) | **119.9×** | *(see 2c)* | — |
+| **`mach205` CPU multi-core (+cache)** | **2.734 ms** (`top`) / **2.439 ms** (`d=2`, 28T) | **191.8× / 215.0×** | *(see 2c)* | — | **211 µs** (`207` min, d=5, 16T) | **119.9×** | *(see 2c)* | — |
 | **`mach205` ROCm GPU + CPU (stateless)** | **1.537 ms** (`1.356` min, 24T) | **341.2×** | *(CPU faster for 1×)* | — | **180 µs** (`164` min, 16T) | **140.5×** | *(CPU faster for 1×)* | — |
 | **`mach205` ROCm GPU + CPU (+cached)** | **1.344 ms** (`top`) / **1.166 ms** (`d=2`, `0.905` min) | **390.2× / 449.7×** | — | — | — | — | — | — |
 

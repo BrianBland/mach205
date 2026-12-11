@@ -352,6 +352,15 @@ unsafe fn precompute_r5_scalar_avx512(
     }
 }
 
+/// Identity asm barrier preserving critical-path addition order on latency-bound 16-way SHA-256.
+macro_rules! pin_zmm {
+    ($v:expr) => {{
+        let mut x: __m512i = $v;
+        core::arch::asm!("/* {0} */", inout(zmm_reg) x, options(pure, nomem, nostack));
+        x
+    }};
+}
+
 /// 16-way full-state AVX-512 SHA-256 block compression (for multi-block 16-way `T_35`!).
 #[inline]
 #[target_feature(enable = "avx512f")]
@@ -370,6 +379,8 @@ unsafe fn sha256_16way_full_avx512(st: &mut [__m512i; 8], w_in: &[__m512i; 16]) 
 
         macro_rules! rnd16 {
             ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $wi:expr, $ki:expr) => {{
+                let wk = _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32));
+                let early = pin_zmm!(_mm512_add_epi32(_mm512_add_epi32(wk, $h), $d));
                 let s1 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($e, 6),
                     _mm512_ror_epi32($e, 11),
@@ -377,10 +388,7 @@ unsafe fn sha256_16way_full_avx512(st: &mut [__m512i; 8], w_in: &[__m512i; 16]) 
                     0x96,
                 );
                 let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
-                let t1 = _mm512_add_epi32(
-                    _mm512_add_epi32($h, s1),
-                    _mm512_add_epi32(ch, _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32))),
-                );
+                let e_next = pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_add_epi32(early, ch)), s1));
                 let s0 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($a, 2),
                     _mm512_ror_epi32($a, 13),
@@ -388,8 +396,12 @@ unsafe fn sha256_16way_full_avx512(st: &mut [__m512i; 8], w_in: &[__m512i; 16]) 
                     0x96,
                 );
                 let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
-                $d = _mm512_add_epi32($d, t1);
-                $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+                let a_next = _mm512_add_epi32(
+                    pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_sub_epi32(e_next, $d)), maj)),
+                    s0,
+                );
+                $d = e_next;
+                $h = a_next;
             }};
         }
         macro_rules! sch16 {
@@ -519,6 +531,8 @@ unsafe fn hash_f_16way_avx512(
         }
         macro_rules! rnd16 {
             ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $wi:expr, $ki:expr) => {{
+                let wk = _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32));
+                let early = pin_zmm!(_mm512_add_epi32(_mm512_add_epi32(wk, $h), $d));
                 let s1 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($e, 6),
                     _mm512_ror_epi32($e, 11),
@@ -526,10 +540,7 @@ unsafe fn hash_f_16way_avx512(
                     0x96,
                 );
                 let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
-                let t1 = _mm512_add_epi32(
-                    _mm512_add_epi32($h, s1),
-                    _mm512_add_epi32(ch, _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32))),
-                );
+                let e_next = pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_add_epi32(early, ch)), s1));
                 let s0 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($a, 2),
                     _mm512_ror_epi32($a, 13),
@@ -537,12 +548,18 @@ unsafe fn hash_f_16way_avx512(
                     0x96,
                 );
                 let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
-                $d = _mm512_add_epi32($d, t1);
-                $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+                let a_next = _mm512_add_epi32(
+                    pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_sub_epi32(e_next, $d)), maj)),
+                    s0,
+                );
+                $d = e_next;
+                $h = a_next;
             }};
         }
         macro_rules! rnd16_z {
             ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $ki:expr) => {{
+                let wk = _mm512_set1_epi32(*k_ptr.add($ki) as i32);
+                let early = pin_zmm!(_mm512_add_epi32(_mm512_add_epi32(wk, $h), $d));
                 let s1 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($e, 6),
                     _mm512_ror_epi32($e, 11),
@@ -550,10 +567,7 @@ unsafe fn hash_f_16way_avx512(
                     0x96,
                 );
                 let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
-                let t1 = _mm512_add_epi32(
-                    _mm512_add_epi32($h, s1),
-                    _mm512_add_epi32(ch, _mm512_set1_epi32(*k_ptr.add($ki) as i32)),
-                );
+                let e_next = pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_add_epi32(early, ch)), s1));
                 let s0 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($a, 2),
                     _mm512_ror_epi32($a, 13),
@@ -561,8 +575,12 @@ unsafe fn hash_f_16way_avx512(
                     0x96,
                 );
                 let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
-                $d = _mm512_add_epi32($d, t1);
-                $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+                let a_next = _mm512_add_epi32(
+                    pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_sub_epi32(e_next, $d)), maj)),
+                    s0,
+                );
+                $d = e_next;
+                $h = a_next;
             }};
         }
 
@@ -798,6 +816,8 @@ unsafe fn hash_f_16way_avx512_from_r5(
         }
         macro_rules! rnd16 {
             ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $wi:expr, $ki:expr) => {{
+                let wk = _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32));
+                let early = pin_zmm!(_mm512_add_epi32(_mm512_add_epi32(wk, $h), $d));
                 let s1 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($e, 6),
                     _mm512_ror_epi32($e, 11),
@@ -805,10 +825,7 @@ unsafe fn hash_f_16way_avx512_from_r5(
                     0x96,
                 );
                 let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
-                let t1 = _mm512_add_epi32(
-                    _mm512_add_epi32($h, s1),
-                    _mm512_add_epi32(ch, _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32))),
-                );
+                let e_next = pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_add_epi32(early, ch)), s1));
                 let s0 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($a, 2),
                     _mm512_ror_epi32($a, 13),
@@ -816,12 +833,18 @@ unsafe fn hash_f_16way_avx512_from_r5(
                     0x96,
                 );
                 let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
-                $d = _mm512_add_epi32($d, t1);
-                $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+                let a_next = _mm512_add_epi32(
+                    pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_sub_epi32(e_next, $d)), maj)),
+                    s0,
+                );
+                $d = e_next;
+                $h = a_next;
             }};
         }
         macro_rules! rnd16_z {
             ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $ki:expr) => {{
+                let wk = _mm512_set1_epi32(*k_ptr.add($ki) as i32);
+                let early = pin_zmm!(_mm512_add_epi32(_mm512_add_epi32(wk, $h), $d));
                 let s1 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($e, 6),
                     _mm512_ror_epi32($e, 11),
@@ -829,10 +852,7 @@ unsafe fn hash_f_16way_avx512_from_r5(
                     0x96,
                 );
                 let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
-                let t1 = _mm512_add_epi32(
-                    _mm512_add_epi32($h, s1),
-                    _mm512_add_epi32(ch, _mm512_set1_epi32(*k_ptr.add($ki) as i32)),
-                );
+                let e_next = pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_add_epi32(early, ch)), s1));
                 let s0 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($a, 2),
                     _mm512_ror_epi32($a, 13),
@@ -840,8 +860,12 @@ unsafe fn hash_f_16way_avx512_from_r5(
                     0x96,
                 );
                 let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
-                $d = _mm512_add_epi32($d, t1);
-                $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+                let a_next = _mm512_add_epi32(
+                    pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_sub_epi32(e_next, $d)), maj)),
+                    s0,
+                );
+                $d = e_next;
+                $h = a_next;
             }};
         }
 
@@ -1169,24 +1193,30 @@ unsafe fn hash_f_16way_perlane_avx512(
     }
     macro_rules! rnd16 {
         ($a:ident,$b:ident,$c:ident,$d:ident,$e:ident,$f:ident,$g:ident,$h:ident,$wi:expr,$ki:expr) => {{
+            let wk = _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32));
+            let early = pin_zmm!(_mm512_add_epi32(_mm512_add_epi32(wk, $h), $d));
             let s1 = _mm512_ternarylogic_epi32(_mm512_ror_epi32($e, 6), _mm512_ror_epi32($e, 11), _mm512_ror_epi32($e, 25), 0x96);
             let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
-            let t1 = _mm512_add_epi32(_mm512_add_epi32($h, s1), _mm512_add_epi32(ch, _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32))));
+            let e_next = pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_add_epi32(early, ch)), s1));
             let s0 = _mm512_ternarylogic_epi32(_mm512_ror_epi32($a, 2), _mm512_ror_epi32($a, 13), _mm512_ror_epi32($a, 22), 0x96);
             let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
-            $d = _mm512_add_epi32($d, t1);
-            $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+            let a_next = _mm512_add_epi32(pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_sub_epi32(e_next, $d)), maj)), s0);
+            $d = e_next;
+            $h = a_next;
         }};
     }
     macro_rules! rnd16_z {
         ($a:ident,$b:ident,$c:ident,$d:ident,$e:ident,$f:ident,$g:ident,$h:ident,$ki:expr) => {{
+            let wk = _mm512_set1_epi32(*k_ptr.add($ki) as i32);
+            let early = pin_zmm!(_mm512_add_epi32(_mm512_add_epi32(wk, $h), $d));
             let s1 = _mm512_ternarylogic_epi32(_mm512_ror_epi32($e, 6), _mm512_ror_epi32($e, 11), _mm512_ror_epi32($e, 25), 0x96);
             let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
-            let t1 = _mm512_add_epi32(_mm512_add_epi32($h, s1), _mm512_add_epi32(ch, _mm512_set1_epi32(*k_ptr.add($ki) as i32)));
+            let e_next = pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_add_epi32(early, ch)), s1));
             let s0 = _mm512_ternarylogic_epi32(_mm512_ror_epi32($a, 2), _mm512_ror_epi32($a, 13), _mm512_ror_epi32($a, 22), 0x96);
             let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
-            $d = _mm512_add_epi32($d, t1);
-            $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+            let a_next = _mm512_add_epi32(pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_sub_epi32(e_next, $d)), maj)), s0);
+            $d = e_next;
+            $h = a_next;
         }};
     }
 
@@ -1576,24 +1606,30 @@ unsafe fn hash_f_16way_perlane_from_r5(
     macro_rules! sig1 { ($x:expr) => { _mm512_ternarylogic_epi32(_mm512_ror_epi32($x, 17), _mm512_ror_epi32($x, 19), _mm512_srli_epi32($x, 10), 0x96) }; }
     macro_rules! rnd16 {
         ($a:ident,$b:ident,$c:ident,$d:ident,$e:ident,$f:ident,$g:ident,$h:ident,$wi:expr,$ki:expr) => {{
+            let wk = _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32));
+            let early = pin_zmm!(_mm512_add_epi32(_mm512_add_epi32(wk, $h), $d));
             let s1 = _mm512_ternarylogic_epi32(_mm512_ror_epi32($e, 6), _mm512_ror_epi32($e, 11), _mm512_ror_epi32($e, 25), 0x96);
             let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
-            let t1 = _mm512_add_epi32(_mm512_add_epi32($h, s1), _mm512_add_epi32(ch, _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32))));
+            let e_next = pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_add_epi32(early, ch)), s1));
             let s0 = _mm512_ternarylogic_epi32(_mm512_ror_epi32($a, 2), _mm512_ror_epi32($a, 13), _mm512_ror_epi32($a, 22), 0x96);
             let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
-            $d = _mm512_add_epi32($d, t1);
-            $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+            let a_next = _mm512_add_epi32(pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_sub_epi32(e_next, $d)), maj)), s0);
+            $d = e_next;
+            $h = a_next;
         }};
     }
     macro_rules! rnd16_z {
         ($a:ident,$b:ident,$c:ident,$d:ident,$e:ident,$f:ident,$g:ident,$h:ident,$ki:expr) => {{
+            let wk = _mm512_set1_epi32(*k_ptr.add($ki) as i32);
+            let early = pin_zmm!(_mm512_add_epi32(_mm512_add_epi32(wk, $h), $d));
             let s1 = _mm512_ternarylogic_epi32(_mm512_ror_epi32($e, 6), _mm512_ror_epi32($e, 11), _mm512_ror_epi32($e, 25), 0x96);
             let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
-            let t1 = _mm512_add_epi32(_mm512_add_epi32($h, s1), _mm512_add_epi32(ch, _mm512_set1_epi32(*k_ptr.add($ki) as i32)));
+            let e_next = pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_add_epi32(early, ch)), s1));
             let s0 = _mm512_ternarylogic_epi32(_mm512_ror_epi32($a, 2), _mm512_ror_epi32($a, 13), _mm512_ror_epi32($a, 22), 0x96);
             let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
-            $d = _mm512_add_epi32($d, t1);
-            $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+            let a_next = _mm512_add_epi32(pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_sub_epi32(e_next, $d)), maj)), s0);
+            $d = e_next;
+            $h = a_next;
         }};
     }
     let v816 = _mm512_set1_epi32(816);
@@ -1735,6 +1771,8 @@ unsafe fn hash_h_16way_avx512(
 
         macro_rules! rnd16 {
             ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $wi:expr, $ki:expr) => {{
+                let wk = _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32));
+                let early = pin_zmm!(_mm512_add_epi32(_mm512_add_epi32(wk, $h), $d));
                 let s1 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($e, 6),
                     _mm512_ror_epi32($e, 11),
@@ -1742,10 +1780,7 @@ unsafe fn hash_h_16way_avx512(
                     0x96,
                 );
                 let ch = _mm512_ternarylogic_epi32($e, $f, $g, 0xCA);
-                let t1 = _mm512_add_epi32(
-                    _mm512_add_epi32($h, s1),
-                    _mm512_add_epi32(ch, _mm512_add_epi32($wi, _mm512_set1_epi32(*k_ptr.add($ki) as i32))),
-                );
+                let e_next = pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_add_epi32(early, ch)), s1));
                 let s0 = _mm512_ternarylogic_epi32(
                     _mm512_ror_epi32($a, 2),
                     _mm512_ror_epi32($a, 13),
@@ -1753,8 +1788,12 @@ unsafe fn hash_h_16way_avx512(
                     0x96,
                 );
                 let maj = _mm512_ternarylogic_epi32($a, $b, $c, 0xE8);
-                $d = _mm512_add_epi32($d, t1);
-                $h = _mm512_add_epi32(t1, _mm512_add_epi32(s0, maj));
+                let a_next = _mm512_add_epi32(
+                    pin_zmm!(_mm512_add_epi32(pin_zmm!(_mm512_sub_epi32(e_next, $d)), maj)),
+                    s0,
+                );
+                $d = e_next;
+                $h = a_next;
             }};
         }
         macro_rules! sig0_v {

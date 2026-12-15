@@ -302,6 +302,8 @@ pub mod portable;
 
 #[cfg(all(feature = "simd", target_arch = "aarch64"))]
 mod aarch64;
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+pub(crate) use aarch64::verify_3sigs_sha3;
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 mod x86_64;

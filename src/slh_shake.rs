@@ -1149,6 +1149,45 @@ pub fn verify_batch_shake<P: Sha2Cat1Params>(
         });
         return results;
     }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if n >= ((pool.num_threads() / 2).max(1) * 3) && std::arch::is_aarch64_feature_detected!("sha3")
+    {
+        let tiles = n / 3;
+        let tail_start = tiles * 3;
+        let tail_n = n - tail_start;
+        pool.run_tasks(tiles + tail_n, &|tid| {
+            if tid < tiles {
+                let base = tid * 3;
+                let slice = &items[base..base + 3];
+                let all_valid_shape = slice
+                    .iter()
+                    .all(|&(_, ctx, _, sig)| sig.len() == P::SIG_LEN && ctx.len() <= 255);
+                if all_valid_shape {
+                    let tile: &[VerifyItem<'_>; 3] = slice.try_into().unwrap();
+                    let verdicts = unsafe { crate::keccak::verify_3sigs_sha3::<P>(tile) };
+                    unsafe {
+                        let dst = (res_ptr as *mut bool).add(base);
+                        core::ptr::copy_nonoverlapping(verdicts.as_ptr(), dst, 3);
+                    }
+                } else {
+                    for (l, &(pk, ctx, msg, sig)) in slice.iter().enumerate() {
+                        let ok = verify_shake::<P>(pk, ctx, msg, sig);
+                        unsafe {
+                            *(res_ptr as *mut bool).add(base + l) = ok;
+                        }
+                    }
+                }
+            } else {
+                let i = tail_start + (tid - tiles);
+                let (pk, ctx, msg, sig) = items[i];
+                let ok = verify_shake::<P>(pk, ctx, msg, sig);
+                unsafe {
+                    *(res_ptr as *mut bool).add(i) = ok;
+                }
+            }
+        });
+        return results;
+    }
     pool.run_tasks(n, &|i| {
         let (pk, ctx, msg, sig) = items[i];
         let ok = verify_shake::<P>(pk, ctx, msg, sig);

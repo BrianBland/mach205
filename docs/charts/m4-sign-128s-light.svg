@@ -113,12 +113,12 @@
   <text x="832.0" y="537" text-anchor="middle" class="ax">1000</text>
   <text x="640" y="120" text-anchor="end" class="lblb">mach205 GPU +d2</text>
   <rect x="648" y="108" width="184" height="16" rx="3.5" fill="#f3f4f6"/>
-  <rect x="648" y="108" width="15.6" height="16" rx="3.5" fill="#2563eb"/>
-  <text x="669.6" y="120" class="val">1.80 ms</text>
+  <rect x="648" y="108" width="14.8" height="16" rx="3.5" fill="#2563eb"/>
+  <text x="668.8" y="120" class="val">1.75 ms</text>
   <text x="640" y="146" text-anchor="end" class="lblb">mach205 GPU stateless</text>
   <rect x="648" y="134" width="184" height="16" rx="3.5" fill="#f3f4f6"/>
-  <rect x="648" y="134" width="23.8" height="16" rx="3.5" fill="#2563eb"/>
-  <text x="677.8" y="146" class="val">2.44 ms</text>
+  <rect x="648" y="134" width="23.3" height="16" rx="3.5" fill="#2563eb"/>
+  <text x="677.3" y="146" class="val">2.40 ms</text>
   <text x="640" y="172" text-anchor="end" class="lbl">rust-pq Metal GPU</text>
   <rect x="648" y="160" width="184" height="16" rx="3.5" fill="#f3f4f6"/>
   <rect x="648" y="160" width="39.8" height="16" rx="3.5" fill="#7c3aed"/>
@@ -147,14 +147,14 @@
   <rect x="648" y="316" width="184" height="16" rx="3.5" fill="#f3f4f6"/>
   <rect x="648" y="316" width="74.9" height="16" rx="3.5" fill="#7c3aed"/>
   <text x="728.9" y="328" class="valm">16.6 ms</text>
-  <text x="640" y="354" text-anchor="end" class="lbl">rust-pq CPU 1T</text>
+  <text x="640" y="354" text-anchor="end" class="lblb">mach205 CPU 1T</text>
   <rect x="648" y="342" width="184" height="16" rx="3.5" fill="#f3f4f6"/>
-  <rect x="648" y="342" width="128.3" height="16" rx="3.5" fill="#7c3aed"/>
-  <text x="782.3" y="354" class="valm">123 ms</text>
-  <text x="640" y="380" text-anchor="end" class="lblb">mach205 CPU 1T</text>
+  <rect x="648" y="342" width="127.9" height="16" rx="3.5" fill="#0891b2"/>
+  <text x="781.9" y="354" class="val">122 ms</text>
+  <text x="640" y="380" text-anchor="end" class="lbl">rust-pq CPU 1T</text>
   <rect x="648" y="368" width="184" height="16" rx="3.5" fill="#f3f4f6"/>
-  <rect x="648" y="368" width="128.5" height="16" rx="3.5" fill="#0891b2"/>
-  <text x="782.5" y="380" class="val">124 ms</text>
+  <rect x="648" y="368" width="128.3" height="16" rx="3.5" fill="#7c3aed"/>
+  <text x="782.3" y="380" class="valm">123 ms</text>
   <text x="640" y="406" text-anchor="end" class="lbl">fastslhdsa 1T</text>
   <rect x="648" y="394" width="184" height="16" rx="3.5" fill="#f3f4f6"/>
   <rect x="648" y="394" width="131.7" height="16" rx="3.5" fill="#d97706"/>

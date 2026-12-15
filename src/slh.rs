@@ -1395,6 +1395,45 @@ pub fn verify_batch<P: Sha2Cat1Params>(
         });
         return results;
     }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if n >= ((pool.num_threads() / 2).max(1) * 4) && std::arch::is_aarch64_feature_detected!("sha2")
+    {
+        let tiles = n / 4;
+        let tail_start = tiles * 4;
+        let tail_n = n - tail_start;
+        pool.run_tasks(tiles + tail_n, &|tid| {
+            if tid < tiles {
+                let base = tid * 4;
+                let slice = &items[base..base + 4];
+                let all_valid_shape = slice
+                    .iter()
+                    .all(|&(_, ctx, _, sig)| sig.len() == P::SIG_LEN && ctx.len() <= 255);
+                if all_valid_shape {
+                    let tile: &[VerifyItem<'_>; 4] = slice.try_into().unwrap();
+                    let verdicts = unsafe { crate::sha2::verify_4sigs_aarch64::<P>(tile) };
+                    unsafe {
+                        let dst = (res_ptr as *mut bool).add(base);
+                        core::ptr::copy_nonoverlapping(verdicts.as_ptr(), dst, 4);
+                    }
+                } else {
+                    for (l, &(pk, ctx, msg, sig)) in slice.iter().enumerate() {
+                        let ok = verify::<P>(pk, ctx, msg, sig);
+                        unsafe {
+                            *(res_ptr as *mut bool).add(base + l) = ok;
+                        }
+                    }
+                }
+            } else {
+                let i = tail_start + (tid - tiles);
+                let (pk, ctx, msg, sig) = items[i];
+                let ok = verify::<P>(pk, ctx, msg, sig);
+                unsafe {
+                    *(res_ptr as *mut bool).add(i) = ok;
+                }
+            }
+        });
+        return results;
+    }
     pool.run_tasks(n, &|i| {
         let (pk, ctx, msg, sig) = items[i];
         let ok = verify::<P>(pk, ctx, msg, sig);

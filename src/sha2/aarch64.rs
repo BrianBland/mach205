@@ -1356,6 +1356,607 @@ impl Sha256Midstate {
     }
 }
 
+/// 4-way interleaved ARMv8 SHA-256 compression with distinct per-lane initial states (full 256-bit output).
+#[inline]
+#[target_feature(enable = "sha2")]
+unsafe fn sha256_compress_4way_perlane_full(
+    init_abcd: [uint32x4_t; 4],
+    init_efgh: [uint32x4_t; 4],
+    mut m0: [uint32x4_t; 4],
+    mut m1: [uint32x4_t; 4],
+    mut m2: [uint32x4_t; 4],
+    mut m3: [uint32x4_t; 4],
+) -> ([uint32x4_t; 4], [uint32x4_t; 4]) {
+    let mut abcd = init_abcd;
+    let mut efgh = init_efgh;
+    let k = core::hint::black_box(SHA256_K.as_ptr());
+
+    macro_rules! step4_sched {
+        ($i:expr, $a:ident, $b:ident, $c:ident, $d:ident) => {{
+            let kv = vld1q_u32(k.add($i));
+            let t0 = vaddq_u32($a[0], kv);
+            let t1 = vaddq_u32($a[1], kv);
+            let t2 = vaddq_u32($a[2], kv);
+            let t3 = vaddq_u32($a[3], kv);
+            let o0 = abcd[0];
+            let o1 = abcd[1];
+            let o2 = abcd[2];
+            let o3 = abcd[3];
+            abcd[0] = vsha256hq_u32(abcd[0], efgh[0], t0);
+            abcd[1] = vsha256hq_u32(abcd[1], efgh[1], t1);
+            abcd[2] = vsha256hq_u32(abcd[2], efgh[2], t2);
+            abcd[3] = vsha256hq_u32(abcd[3], efgh[3], t3);
+            efgh[0] = vsha256h2q_u32(efgh[0], o0, t0);
+            efgh[1] = vsha256h2q_u32(efgh[1], o1, t1);
+            efgh[2] = vsha256h2q_u32(efgh[2], o2, t2);
+            efgh[3] = vsha256h2q_u32(efgh[3], o3, t3);
+            $a[0] = vsha256su0q_u32($a[0], $b[0]);
+            $a[1] = vsha256su0q_u32($a[1], $b[1]);
+            $a[2] = vsha256su0q_u32($a[2], $b[2]);
+            $a[3] = vsha256su0q_u32($a[3], $b[3]);
+            $a[0] = vsha256su1q_u32($a[0], $c[0], $d[0]);
+            $a[1] = vsha256su1q_u32($a[1], $c[1], $d[1]);
+            $a[2] = vsha256su1q_u32($a[2], $c[2], $d[2]);
+            $a[3] = vsha256su1q_u32($a[3], $c[3], $d[3]);
+        }};
+    }
+    macro_rules! step4_nosched {
+        ($i:expr, $a:ident) => {{
+            let kv = vld1q_u32(k.add($i));
+            let t0 = vaddq_u32($a[0], kv);
+            let t1 = vaddq_u32($a[1], kv);
+            let t2 = vaddq_u32($a[2], kv);
+            let t3 = vaddq_u32($a[3], kv);
+            let o0 = abcd[0];
+            let o1 = abcd[1];
+            let o2 = abcd[2];
+            let o3 = abcd[3];
+            abcd[0] = vsha256hq_u32(abcd[0], efgh[0], t0);
+            abcd[1] = vsha256hq_u32(abcd[1], efgh[1], t1);
+            abcd[2] = vsha256hq_u32(abcd[2], efgh[2], t2);
+            abcd[3] = vsha256hq_u32(abcd[3], efgh[3], t3);
+            efgh[0] = vsha256h2q_u32(efgh[0], o0, t0);
+            efgh[1] = vsha256h2q_u32(efgh[1], o1, t1);
+            efgh[2] = vsha256h2q_u32(efgh[2], o2, t2);
+            efgh[3] = vsha256h2q_u32(efgh[3], o3, t3);
+        }};
+    }
+
+    step4_sched!(0, m0, m1, m2, m3);
+    step4_sched!(4, m1, m2, m3, m0);
+    step4_sched!(8, m2, m3, m0, m1);
+    step4_sched!(12, m3, m0, m1, m2);
+    step4_sched!(16, m0, m1, m2, m3);
+    step4_sched!(20, m1, m2, m3, m0);
+    step4_sched!(24, m2, m3, m0, m1);
+    step4_sched!(28, m3, m0, m1, m2);
+    step4_sched!(32, m0, m1, m2, m3);
+    step4_sched!(36, m1, m2, m3, m0);
+    step4_sched!(40, m2, m3, m0, m1);
+    step4_sched!(44, m3, m0, m1, m2);
+    step4_nosched!(48, m0);
+    step4_nosched!(52, m1);
+    step4_nosched!(56, m2);
+    step4_nosched!(60, m3);
+
+    (
+        [
+            vaddq_u32(abcd[0], init_abcd[0]),
+            vaddq_u32(abcd[1], init_abcd[1]),
+            vaddq_u32(abcd[2], init_abcd[2]),
+            vaddq_u32(abcd[3], init_abcd[3]),
+        ],
+        [
+            vaddq_u32(efgh[0], init_efgh[0]),
+            vaddq_u32(efgh[1], init_efgh[1]),
+            vaddq_u32(efgh[2], init_efgh[2]),
+            vaddq_u32(efgh[3], init_efgh[3]),
+        ],
+    )
+}
+
+/// 4-way interleaved ARMv8 SHA-256 with distinct per-lane initial states (60-round `abcd`-only output!).
+#[inline]
+#[target_feature(enable = "sha2")]
+unsafe fn sha256_compress_4way_perlane_trunc16(
+    init_abcd: [uint32x4_t; 4],
+    init_efgh: [uint32x4_t; 4],
+    mut m0: [uint32x4_t; 4],
+    mut m1: [uint32x4_t; 4],
+    mut m2: [uint32x4_t; 4],
+    mut m3: [uint32x4_t; 4],
+) -> [uint32x4_t; 4] {
+    let mut abcd = init_abcd;
+    let mut efgh = init_efgh;
+    let k = core::hint::black_box(SHA256_K.as_ptr());
+
+    macro_rules! step4_sched {
+        ($i:expr, $a:ident, $b:ident, $c:ident, $d:ident) => {{
+            let kv = vld1q_u32(k.add($i));
+            let t0 = vaddq_u32($a[0], kv);
+            let t1 = vaddq_u32($a[1], kv);
+            let t2 = vaddq_u32($a[2], kv);
+            let t3 = vaddq_u32($a[3], kv);
+            let o0 = abcd[0];
+            let o1 = abcd[1];
+            let o2 = abcd[2];
+            let o3 = abcd[3];
+            abcd[0] = vsha256hq_u32(abcd[0], efgh[0], t0);
+            abcd[1] = vsha256hq_u32(abcd[1], efgh[1], t1);
+            abcd[2] = vsha256hq_u32(abcd[2], efgh[2], t2);
+            abcd[3] = vsha256hq_u32(abcd[3], efgh[3], t3);
+            efgh[0] = vsha256h2q_u32(efgh[0], o0, t0);
+            efgh[1] = vsha256h2q_u32(efgh[1], o1, t1);
+            efgh[2] = vsha256h2q_u32(efgh[2], o2, t2);
+            efgh[3] = vsha256h2q_u32(efgh[3], o3, t3);
+            $a[0] = vsha256su0q_u32($a[0], $b[0]);
+            $a[1] = vsha256su0q_u32($a[1], $b[1]);
+            $a[2] = vsha256su0q_u32($a[2], $b[2]);
+            $a[3] = vsha256su0q_u32($a[3], $b[3]);
+            $a[0] = vsha256su1q_u32($a[0], $c[0], $d[0]);
+            $a[1] = vsha256su1q_u32($a[1], $c[1], $d[1]);
+            $a[2] = vsha256su1q_u32($a[2], $c[2], $d[2]);
+            $a[3] = vsha256su1q_u32($a[3], $c[3], $d[3]);
+        }};
+    }
+    macro_rules! step4_nosched {
+        ($i:expr, $a:ident) => {{
+            let kv = vld1q_u32(k.add($i));
+            let t0 = vaddq_u32($a[0], kv);
+            let t1 = vaddq_u32($a[1], kv);
+            let t2 = vaddq_u32($a[2], kv);
+            let t3 = vaddq_u32($a[3], kv);
+            let o0 = abcd[0];
+            let o1 = abcd[1];
+            let o2 = abcd[2];
+            let o3 = abcd[3];
+            abcd[0] = vsha256hq_u32(abcd[0], efgh[0], t0);
+            abcd[1] = vsha256hq_u32(abcd[1], efgh[1], t1);
+            abcd[2] = vsha256hq_u32(abcd[2], efgh[2], t2);
+            abcd[3] = vsha256hq_u32(abcd[3], efgh[3], t3);
+            efgh[0] = vsha256h2q_u32(efgh[0], o0, t0);
+            efgh[1] = vsha256h2q_u32(efgh[1], o1, t1);
+            efgh[2] = vsha256h2q_u32(efgh[2], o2, t2);
+            efgh[3] = vsha256h2q_u32(efgh[3], o3, t3);
+        }};
+    }
+
+    step4_sched!(0, m0, m1, m2, m3);
+    step4_sched!(4, m1, m2, m3, m0);
+    step4_sched!(8, m2, m3, m0, m1);
+    step4_sched!(12, m3, m0, m1, m2);
+    step4_sched!(16, m0, m1, m2, m3);
+    step4_sched!(20, m1, m2, m3, m0);
+    step4_sched!(24, m2, m3, m0, m1);
+    step4_sched!(28, m3, m0, m1, m2);
+    step4_sched!(32, m0, m1, m2, m3);
+    step4_sched!(36, m1, m2, m3, m0);
+    step4_sched!(40, m2, m3, m0, m1);
+    step4_sched!(44, m3, m0, m1, m2);
+    step4_nosched!(48, m0);
+    step4_nosched!(52, m1);
+    step4_nosched!(56, m2);
+    // Final quad (rounds 60..63): skip dead `vsha256h2q_u32` (`efgh`)!
+    let kv = vld1q_u32(k.add(60));
+    abcd[0] = vsha256hq_u32(abcd[0], efgh[0], vaddq_u32(m3[0], kv));
+    abcd[1] = vsha256hq_u32(abcd[1], efgh[1], vaddq_u32(m3[1], kv));
+    abcd[2] = vsha256hq_u32(abcd[2], efgh[2], vaddq_u32(m3[2], kv));
+    abcd[3] = vsha256hq_u32(abcd[3], efgh[3], vaddq_u32(m3[3], kv));
+
+    [
+        vaddq_u32(abcd[0], init_abcd[0]),
+        vaddq_u32(abcd[1], init_abcd[1]),
+        vaddq_u32(abcd[2], init_abcd[2]),
+        vaddq_u32(abcd[3], init_abcd[3]),
+    ]
+}
+
+/// Lockstep 4-stream `T_l` compression across 4 distinct keys (eliminates all scalar `T_k` and `T_35`!).
+#[inline]
+#[target_feature(enable = "sha2")]
+unsafe fn hash_tl_nodes_4way_perlane(
+    init_abcd: [uint32x4_t; 4],
+    init_efgh: [uint32x4_t; 4],
+    adrs_c: [[u8; 22]; 4],
+    nodes: [&[Node]; 4],
+) -> [uint32x4_t; 4] {
+    let mut abcd = init_abcd;
+    let mut efgh = init_efgh;
+    let mut w = [[0u32; 16]; 4];
+    let mut carry = [0u32; 4];
+    for l in 0..4usize {
+        let a = &adrs_c[l];
+        w[l][0] = u32::from_be_bytes([a[0], a[1], a[2], a[3]]);
+        w[l][1] = u32::from_be_bytes([a[4], a[5], a[6], a[7]]);
+        w[l][2] = u32::from_be_bytes([a[8], a[9], a[10], a[11]]);
+        w[l][3] = u32::from_be_bytes([a[12], a[13], a[14], a[15]]);
+        w[l][4] = u32::from_be_bytes([a[16], a[17], a[18], a[19]]);
+        carry[l] = ((a[20] as u32) << 24) | ((a[21] as u32) << 16);
+    }
+    let mut wi = 5usize;
+    let count = nodes[0].len();
+
+    macro_rules! flush4_full {
+        () => {{
+            let m0 = [
+                vld1q_u32(w[0].as_ptr()),
+                vld1q_u32(w[1].as_ptr()),
+                vld1q_u32(w[2].as_ptr()),
+                vld1q_u32(w[3].as_ptr()),
+            ];
+            let m1 = [
+                vld1q_u32(w[0].as_ptr().add(4)),
+                vld1q_u32(w[1].as_ptr().add(4)),
+                vld1q_u32(w[2].as_ptr().add(4)),
+                vld1q_u32(w[3].as_ptr().add(4)),
+            ];
+            let m2 = [
+                vld1q_u32(w[0].as_ptr().add(8)),
+                vld1q_u32(w[1].as_ptr().add(8)),
+                vld1q_u32(w[2].as_ptr().add(8)),
+                vld1q_u32(w[3].as_ptr().add(8)),
+            ];
+            let m3 = [
+                vld1q_u32(w[0].as_ptr().add(12)),
+                vld1q_u32(w[1].as_ptr().add(12)),
+                vld1q_u32(w[2].as_ptr().add(12)),
+                vld1q_u32(w[3].as_ptr().add(12)),
+            ];
+            (abcd, efgh) = sha256_compress_4way_perlane_full(abcd, efgh, m0, m1, m2, m3);
+            wi = 0;
+        }};
+    }
+
+    let mut i = 0usize;
+    while i < count {
+        for l in 0..4usize {
+            let nd = nodes[l][i];
+            w[l][wi] = carry[l] | (nd[0] >> 16);
+        }
+        wi += 1;
+        if wi == 16 { flush4_full!(); }
+        for l in 0..4usize {
+            let nd = nodes[l][i];
+            w[l][wi] = (nd[0] << 16) | (nd[1] >> 16);
+        }
+        wi += 1;
+        if wi == 16 { flush4_full!(); }
+        for l in 0..4usize {
+            let nd = nodes[l][i];
+            w[l][wi] = (nd[1] << 16) | (nd[2] >> 16);
+        }
+        wi += 1;
+        if wi == 16 { flush4_full!(); }
+        for l in 0..4usize {
+            let nd = nodes[l][i];
+            w[l][wi] = (nd[2] << 16) | (nd[3] >> 16);
+            carry[l] = nd[3] << 16;
+        }
+        wi += 1;
+        if wi == 16 { flush4_full!(); }
+        i += 1;
+    }
+
+    let total_bits: u64 = ((64 + 22 + count * 16) as u64) * 8;
+    for l in 0..4usize {
+        w[l][wi] = carry[l] | 0x8000;
+    }
+    wi += 1;
+    if wi == 16 { flush4_full!(); }
+    if wi > 14 {
+        while wi < 16 {
+            for wl in &mut w { wl[wi] = 0; }
+            wi += 1;
+        }
+        flush4_full!();
+    }
+    while wi < 14 {
+        for wl in &mut w { wl[wi] = 0; }
+        wi += 1;
+    }
+    for wl in &mut w {
+        wl[14] = (total_bits >> 32) as u32;
+        wl[15] = total_bits as u32;
+    }
+    let m0 = [
+        vld1q_u32(w[0].as_ptr()),
+        vld1q_u32(w[1].as_ptr()),
+        vld1q_u32(w[2].as_ptr()),
+        vld1q_u32(w[3].as_ptr()),
+    ];
+    let m1 = [
+        vld1q_u32(w[0].as_ptr().add(4)),
+        vld1q_u32(w[1].as_ptr().add(4)),
+        vld1q_u32(w[2].as_ptr().add(4)),
+        vld1q_u32(w[3].as_ptr().add(4)),
+    ];
+    let m2 = [
+        vld1q_u32(w[0].as_ptr().add(8)),
+        vld1q_u32(w[1].as_ptr().add(8)),
+        vld1q_u32(w[2].as_ptr().add(8)),
+        vld1q_u32(w[3].as_ptr().add(8)),
+    ];
+    let m3 = [
+        vld1q_u32(w[0].as_ptr().add(12)),
+        vld1q_u32(w[1].as_ptr().add(12)),
+        vld1q_u32(w[2].as_ptr().add(12)),
+        vld1q_u32(w[3].as_ptr().add(12)),
+    ];
+    sha256_compress_4way_perlane_trunc16(abcd, efgh, m0, m1, m2, m3)
+}
+
+/// Cross-signature 4-stream ARMv8 `sha2` distinct-key FIPS 205 `SLH-DSA-SHA2` batch verifier:
+/// lockstep FORS / `T_k` / `T_35` / XMSS + pooled 140-chain LPT WOTS+ (zero scalar SHA-256 tails!).
+#[target_feature(enable = "sha2")]
+pub(crate) unsafe fn verify_4sigs_aarch64<P: crate::params::Sha2Cat1Params>(
+    items: &[crate::params::VerifyItem<'_>; 4],
+) -> [bool; 4] {
+    use crate::params::{
+        ADRS_FORS_ROOTS, ADRS_FORS_TREE, ADRS_TREE, ADRS_WOTS_HASH, ADRS_WOTS_PK, N, adrs_c_bytes,
+        adrs_m0,
+    };
+    use crate::sha2::{h_msg, node_to_bytes};
+    use crate::slh::{parse_digest_stack, wots_lengths};
+
+    let zero = vdupq_n_u32(0);
+    let pad_f = vld1q_u32([0x8000_0000u32, 0, 0, 0].as_ptr());
+    let pad_h = vld1q_u32([0x8000_0000u32, 0, 944 << 16, 0].as_ptr());
+    let m3_f = [vld1q_u32([0u32, 0, 0, 816].as_ptr()); 4];
+    let one_hash = vld1q_u32([0u32, 0, 0, 1].as_ptr());
+
+    let mut mids_abcd = [zero; 4];
+    let mut mids_efgh = [zero; 4];
+    let mut pk_roots = [[0u8; 16]; 4];
+    let mut idx_trees = [0u64; 4];
+    let mut idx_leaves = [0u32; 4];
+    let mut fors_indices = [[0u32; 33]; 4];
+    let mut layers = [[(0u64, 0u32); 22]; 4];
+
+    for l in 0..4usize {
+        let (pk, ctx_bytes, msg, sig) = items[l];
+        let mut pk_seed = [0u8; N];
+        pk_seed.copy_from_slice(&pk[..16]);
+        pk_roots[l].copy_from_slice(&pk[16..32]);
+        let mid = Sha256Midstate::from_pk_seed(&pk_seed);
+        mids_abcd[l] = vld1q_u32(mid.abcd.as_ptr());
+        mids_efgh[l] = vld1q_u32(mid.efgh.as_ptr());
+
+        let mut r = [0u8; N];
+        r.copy_from_slice(&sig[..16]);
+        let mut digest_buf = [0u8; 34];
+        if P::M == 30 {
+            digest_buf[..30].copy_from_slice(&h_msg::<30>(&r, &pk_seed, &pk_roots[l], ctx_bytes, msg));
+        } else {
+            digest_buf.copy_from_slice(&h_msg::<34>(&r, &pk_seed, &pk_roots[l], ctx_bytes, msg));
+        }
+        let (it, il, fi, ly) = parse_digest_stack::<P>(&digest_buf[..P::M]);
+        idx_trees[l] = it;
+        idx_leaves[l] = il;
+        fors_indices[l] = fi;
+        layers[l] = ly;
+    }
+
+    // 1. Lockstep 4-signature FORS walk across K trees
+    let mut m0_fors = [zero; 4];
+    let mut adrs_fors_pk = [[0u8; 22]; 4];
+    for l in 0..4usize {
+        m0_fors[l] = vld1q_u32(adrs_m0(0, idx_trees[l], ADRS_FORS_TREE, idx_leaves[l]).as_ptr());
+        adrs_fors_pk[l] = adrs_c_bytes(0, idx_trees[l], ADRS_FORS_ROOTS, idx_leaves[l], 0, 0);
+    }
+
+    let mut fors_roots = [[[0u32; 4]; 33]; 4];
+    let tree_stride = (1 + P::A) * N;
+    for t in 0..P::K {
+        let base_off = N + t * tree_stride;
+        let mut m1 = [zero; 4];
+        let mut m2 = [zero; 4];
+        let mut tidx = [0u32; 4];
+        for l in 0..4usize {
+            let sig = items[l].3;
+            let sk = bytes_to_node(sig[base_off..base_off + N].try_into().unwrap());
+            tidx[l] = ((t as u32) << P::A) + fors_indices[l][t];
+            let ch = vld1q_u32([0, 0, 0, tidx[l]].as_ptr());
+            let (a, b) = pack_f_m1_m2(ch, vld1q_u32(sk.as_ptr()), zero, pad_f);
+            m1[l] = a;
+            m2[l] = b;
+        }
+        let mut nodes = sha256_compress_4way_perlane_trunc16(mids_abcd, mids_efgh, m0_fors, m1, m2, m3_f);
+        let mut m3 = [zero; 4];
+        for h in 1..=P::A {
+            let off = base_off + h * N;
+            for l in 0..4usize {
+                let sig = items[l].3;
+                let auth_arr = bytes_to_node(sig[off..off + N].try_into().unwrap());
+                let auth = vld1q_u32(auth_arr.as_ptr());
+                let is_right = (tidx[l] & 1) == 1;
+                tidx[l] >>= 1;
+                let ch = vld1q_u32([0, 0, h as u32, tidx[l]].as_ptr());
+                let (lv, rv) = if is_right { (auth, nodes[l]) } else { (nodes[l], auth) };
+                let (a, b, c) = pack_h_m1_m2_m3(ch, lv, rv, zero, pad_h);
+                m1[l] = a;
+                m2[l] = b;
+                m3[l] = c;
+            }
+            nodes = sha256_compress_4way_perlane_trunc16(mids_abcd, mids_efgh, m0_fors, m1, m2, m3);
+        }
+        for l in 0..4usize {
+            vst1q_u32(fors_roots[l][t].as_mut_ptr(), nodes[l]);
+        }
+    }
+
+    // 2. Lockstep 4-signature T_k (FORS roots compression)
+    let mut cur_v = hash_tl_nodes_4way_perlane(
+        mids_abcd,
+        mids_efgh,
+        adrs_fors_pk,
+        [
+            &fors_roots[0][..P::K],
+            &fors_roots[1][..P::K],
+            &fors_roots[2][..P::K],
+            &fors_roots[3][..P::K],
+        ],
+    );
+
+    // 3. Layer-by-layer hypertree walk: pooled 140-chain LPT WOTS+ -> lockstep T_35 -> lockstep XMSS!
+    let fors_bytes = N + P::K * tree_stride;
+    let layer_stride = (35 + P::HP) * N;
+    let mut cur_nodes = [[0u32; 4]; 4];
+    let mut ends_arr = [[[0u32; 4]; 35]; 4];
+    let mut c_owner = [0u8; 140];
+    let mut c_chain = [0u8; 140];
+    let mut c_step = [0u8; 140];
+    let mut c_rem = [0u8; 140];
+
+    let mut j = 0usize;
+    while j < P::D {
+        let layer = j as u8;
+        let layer_off = fors_bytes + j * layer_stride;
+        let mut m0_hash = [zero; 4];
+        let mut m0_tree = [zero; 4];
+        let mut adrs_pk = [[0u8; 22]; 4];
+        let mut all_lens = [[0u8; 35]; 4];
+
+        for l in 0..4usize {
+            vst1q_u32(cur_nodes[l].as_mut_ptr(), cur_v[l]);
+            let (tree_j, leaf_j) = layers[l][j];
+            m0_hash[l] = vld1q_u32(adrs_m0(layer, tree_j, ADRS_WOTS_HASH, leaf_j).as_ptr());
+            m0_tree[l] = vld1q_u32(adrs_m0(layer, tree_j, ADRS_TREE, 0).as_ptr());
+            adrs_pk[l] = adrs_c_bytes(layer, tree_j, ADRS_WOTS_PK, leaf_j, 0, 0);
+            all_lens[l] = wots_lengths(cur_nodes[l]);
+            let sig = items[l].3;
+            for (c, dst) in ends_arr[l].iter_mut().enumerate() {
+                let off = layer_off + c * N;
+                *dst = bytes_to_node(sig[off..off + N].try_into().unwrap());
+            }
+        }
+
+        let mut total = 0usize;
+        for rem in (1u8..=15).rev() {
+            let target_len = 15 - rem;
+            for (l, lens_l) in all_lens.iter().enumerate() {
+                for (c, &len_c) in lens_l.iter().enumerate() {
+                    if len_c == target_len {
+                        c_owner[total] = l as u8;
+                        c_chain[total] = c as u8;
+                        c_step[total] = target_len;
+                        c_rem[total] = rem;
+                        total += 1;
+                    }
+                }
+            }
+        }
+
+        let mut lane_o = [0usize; 4];
+        let mut lane_c = [0usize; 4];
+        let mut lane_r = [0u8; 4];
+        let mut lane_v = [zero; 4];
+        let mut lane_ch = [zero; 4];
+        let mut next = 0usize;
+        for slot in 0..4usize {
+            if next < total {
+                let o = c_owner[next] as usize;
+                let c = c_chain[next] as usize;
+                lane_o[slot] = o;
+                lane_c[slot] = c;
+                lane_r[slot] = c_rem[next];
+                lane_v[slot] = vld1q_u32(ends_arr[o][c].as_ptr());
+                lane_ch[slot] = vld1q_u32([0u32, 0, c as u32, c_step[next] as u32].as_ptr());
+                next += 1;
+            }
+        }
+
+        while lane_r[0] > 0 || lane_r[1] > 0 || lane_r[2] > 0 || lane_r[3] > 0 {
+            let mut min_r = 255u8;
+            for &r in &lane_r {
+                if r > 0 && r < min_r {
+                    min_r = r;
+                }
+            }
+            let p_abcd = [mids_abcd[lane_o[0]], mids_abcd[lane_o[1]], mids_abcd[lane_o[2]], mids_abcd[lane_o[3]]];
+            let p_efgh = [mids_efgh[lane_o[0]], mids_efgh[lane_o[1]], mids_efgh[lane_o[2]], mids_efgh[lane_o[3]]];
+            let p_m0 = [m0_hash[lane_o[0]], m0_hash[lane_o[1]], m0_hash[lane_o[2]], m0_hash[lane_o[3]]];
+            for _ in 0..min_r {
+                let (m1_0, m2_0) = pack_f_m1_m2(lane_ch[0], lane_v[0], zero, pad_f);
+                let (m1_1, m2_1) = pack_f_m1_m2(lane_ch[1], lane_v[1], zero, pad_f);
+                let (m1_2, m2_2) = pack_f_m1_m2(lane_ch[2], lane_v[2], zero, pad_f);
+                let (m1_3, m2_3) = pack_f_m1_m2(lane_ch[3], lane_v[3], zero, pad_f);
+                lane_v = sha256_compress_4way_perlane_trunc16(
+                    p_abcd,
+                    p_efgh,
+                    p_m0,
+                    [m1_0, m1_1, m1_2, m1_3],
+                    [m2_0, m2_1, m2_2, m2_3],
+                    m3_f,
+                );
+                lane_ch[0] = vaddq_u32(lane_ch[0], one_hash);
+                lane_ch[1] = vaddq_u32(lane_ch[1], one_hash);
+                lane_ch[2] = vaddq_u32(lane_ch[2], one_hash);
+                lane_ch[3] = vaddq_u32(lane_ch[3], one_hash);
+            }
+            for slot in 0..4usize {
+                if lane_r[slot] > 0 {
+                    lane_r[slot] -= min_r;
+                    if lane_r[slot] == 0 {
+                        vst1q_u32(ends_arr[lane_o[slot]][lane_c[slot]].as_mut_ptr(), lane_v[slot]);
+                        if next < total {
+                            let o = c_owner[next] as usize;
+                            let c = c_chain[next] as usize;
+                            lane_o[slot] = o;
+                            lane_c[slot] = c;
+                            lane_r[slot] = c_rem[next];
+                            lane_v[slot] = vld1q_u32(ends_arr[o][c].as_ptr());
+                            lane_ch[slot] = vld1q_u32([0u32, 0, c as u32, c_step[next] as u32].as_ptr());
+                            next += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lockstep 4-signature T_35 (WOTS_PK, 10 blocks!)
+        let mut x_nodes = hash_tl_nodes_4way_perlane(
+            mids_abcd,
+            mids_efgh,
+            adrs_pk,
+            [&ends_arr[0], &ends_arr[1], &ends_arr[2], &ends_arr[3]],
+        );
+
+        // Lockstep 4-signature XMSS auth path climb (HP levels!)
+        let mut tree_idx = [layers[0][j].1, layers[1][j].1, layers[2][j].1, layers[3][j].1];
+        let auth_base = layer_off + 35 * N;
+        let mut m1 = [zero; 4];
+        let mut m2 = [zero; 4];
+        let mut m3 = [zero; 4];
+        for h in 1..=P::HP {
+            let off = auth_base + (h - 1) * N;
+            for l in 0..4usize {
+                let sig = items[l].3;
+                let auth_arr = bytes_to_node(sig[off..off + N].try_into().unwrap());
+                let auth = vld1q_u32(auth_arr.as_ptr());
+                let is_right = (tree_idx[l] & 1) == 1;
+                tree_idx[l] >>= 1;
+                let ch = vld1q_u32([0, 0, h as u32, tree_idx[l]].as_ptr());
+                let (lv, rv) = if is_right { (auth, x_nodes[l]) } else { (x_nodes[l], auth) };
+                let (a, b, c) = pack_h_m1_m2_m3(ch, lv, rv, zero, pad_h);
+                m1[l] = a;
+                m2[l] = b;
+                m3[l] = c;
+            }
+            x_nodes = sha256_compress_4way_perlane_trunc16(mids_abcd, mids_efgh, m0_tree, m1, m2, m3);
+        }
+        cur_v = x_nodes;
+        j += 1;
+    }
+
+    let mut verdicts = [false; 4];
+    for l in 0..4usize {
+        let mut final_node = [0u32; 4];
+        vst1q_u32(final_node.as_mut_ptr(), cur_v[l]);
+        verdicts[l] = node_to_bytes(final_node) == pk_roots[l];
+    }
+    verdicts
+}
+
 #[target_feature(enable = "sha2")]
 unsafe fn sha256_slices_neon(slices: &[&[u8]]) -> [u8; 32] {
     let mut abcd = vld1q_u32(SHA256_IV.as_ptr());

@@ -597,7 +597,7 @@ impl MetalSlhEngine {
         let wots_tables_ptr = wots_tables.as_mut_ptr() as usize;
         let mut known_wots_sigs = vec![[[0u32; 4]; LEN]; P::D];
         let known_wots_ptr = known_wots_sigs.as_mut_ptr() as usize;
-        let mut cpu_layer_leaves = vec![[0u32; 4]; if cpu_offload { P::XMSS_LEAVES } else { 0 }];
+        let mut cpu_layer_leaves = [[0u32; 4]; 512];
         let cpu_leaves_ptr = cpu_layer_leaves.as_mut_ptr() as usize;
         let cpu_batches = if cpu_offload { P::XMSS_LEAVES / 4 } else { 0 };
         let cpu_layer = gpu_layers;
@@ -687,10 +687,10 @@ impl MetalSlhEngine {
             let mut cur = cpu_layer_leaves;
             let mut auth = [[0u32; 4]; 12];
             let mut idx = layer_leaves[cpu_layer] as usize;
+            let mut width = P::XMSS_LEAVES;
             for h in 1..=P::HP {
                 auth[h - 1] = cur[idx ^ 1];
-                let next_w = cur.len() / 2;
-                let mut next = vec![[0u32; 4]; next_w];
+                let next_w = width >> 1;
                 let mut i = 0usize;
                 while i + 4 <= next_w {
                     let res = sk.midstate.hash_h_4way(
@@ -699,14 +699,14 @@ impl MetalSlhEngine {
                         i as u32,
                         &cur[2 * i..2 * i + 8],
                     );
-                    next[i..i + 4].copy_from_slice(&res);
+                    cur[i..i + 4].copy_from_slice(&res);
                     i += 4;
                 }
                 while i < next_w {
-                    next[i] = sk.midstate.hash_h(m0_tree_cpu, h as u32, i as u32, cur[2 * i], cur[2 * i + 1]);
+                    cur[i] = sk.midstate.hash_h(m0_tree_cpu, h as u32, i as u32, cur[2 * i], cur[2 * i + 1]);
                     i += 1;
                 }
-                cur = next;
+                width = next_w;
                 idx >>= 1;
             }
             (cur[0], auth)

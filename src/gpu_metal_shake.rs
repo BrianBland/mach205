@@ -247,7 +247,7 @@ impl MetalShakeEngine {
 
         let mut wots_tables = vec![[[[0u64; 2]; 16]; LEN]; active_layers + 1];
         let wots_tables_ptr = wots_tables.as_mut_ptr() as usize;
-        let mut known_wots_sigs = vec![[[0u64; 2]; LEN]; P::D];
+        let mut known_wots_sigs = [[[0u64; 2]; LEN]; 24];
         let known_wots_ptr = known_wots_sigs.as_mut_ptr() as usize;
         let wots_tasks = P::D - 1;
 

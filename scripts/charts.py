@@ -338,8 +338,8 @@ def generate_all() -> None:
         ("fips205 0.5.0 (1T)", 131.5, "other", False),
     ]
     m4_shake_128s = [
-        ("mach205 GPU +d2", 1.798, "mach_gpu", True),
-        ("mach205 GPU stateless", 2.44, "mach_gpu", True),
+        ("mach205 GPU +d2", 1.745, "mach_gpu", True),
+        ("mach205 GPU stateless", 2.40, "mach_gpu", True),
         ("rust-pq Metal GPU", 4.46, "rustpq", False),
         ("mach205 CPU 14T +d2", 8.635, "mach_cpu", True),
         ("mach205 CPU 14T", 12.2, "mach_cpu", True),
@@ -347,8 +347,8 @@ def generate_all() -> None:
         ("fastslhdsa 14T stateless", 15.14, "fastslh", False),
         ("mach205 Portable 14T", 15.42, "mach_port", False),
         ("rust-pq CPU 14T", 16.64, "rustpq", False),
+        ("mach205 CPU 1T", 121.8, "mach_cpu", True),
         ("rust-pq CPU 1T", 123.4, "rustpq", False),
-        ("mach205 CPU 1T", 124.4, "mach_cpu", True),
         ("fastslhdsa 1T", 140.4, "fastslh", False),
         ("mach205 Portable 1T", 151.7, "mach_port", False),
         ("slh-dsa 0.2.0 (1T)", 301.6, "other", False),
@@ -359,15 +359,15 @@ def generate_all() -> None:
     # 2. Apple M4 Max — Verify (1T latency & Distinct-Key Batch Verify)
     m4_v_groups = ["SHA2-128s", "SHA2-128f", "SHAKE-128s", "SHAKE-128f"]
     m4_v_1t = [
-        ("mach205", "mach_gpu", [35.0, 104.0, 129.0, 355.0]),
+        ("mach205", "mach_gpu", [35.0, 104.0, 129.0, 350.0]),
         ("rust-pq", "rustpq", [42.4, 115.0, 168.4, 536.3]),
         ("fastslhdsa", "fastslh", [39.7, 114.4, 146.8, 443.9]),
         ("slh-dsa", "other", [65.2, 202.8, 297.4, 864.5]),
         ("OpenSSL", "mach_port", [76.0, 203.0, 336.0, 1472.0]),
     ]
     m4_v_batch = [
-        ("mach205 GPU", "mach_gpu", [712.9, 163.6, 385.9, 111.1]),
-        ("mach205 CPU", "mach_cpu", [272.6, 87.6, 80.0, 23.7]),
+        ("mach205 GPU", "mach_gpu", [712.9, 189.5, 392.6, 120.1]),
+        ("mach205 CPU", "mach_cpu", [312.2, 101.7, 90.8, 29.0]),
         ("rust-pq CPU", "rustpq", [244.2, 86.8, 44.4, 18.8]),
         ("slh-dsa CPU", "other", [135.9, 44.9, 34.7, 11.3]),
     ]

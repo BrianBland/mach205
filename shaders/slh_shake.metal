@@ -300,6 +300,74 @@ inline void keccak_f1600_reg(thread ulong* st, constant ulong* rc) {
     st[20] = a20; st[21] = a21; st[22] = a22; st[23] = a23; st[24] = a24;
 }
 
+// 32-bit even/odd bit-interleaved full 24-round Keccak-f[1600] (noinline -> zero spill, ~1.8x faster than 64-bit on AGX!)
+__attribute__((noinline)) static void keccak_f1600_bi(thread uint2 s[25], constant uint2* rc_bi) {
+    for (uint r = 0u; r < 24u; r++) {
+        uint2 c0 = s[0] ^ s[5] ^ s[10] ^ s[15] ^ s[20];
+        uint2 c1 = s[1] ^ s[6] ^ s[11] ^ s[16] ^ s[21];
+        uint2 c2 = s[2] ^ s[7] ^ s[12] ^ s[17] ^ s[22];
+        uint2 c3 = s[3] ^ s[8] ^ s[13] ^ s[18] ^ s[23];
+        uint2 c4 = s[4] ^ s[9] ^ s[14] ^ s[19] ^ s[24];
+
+        uint2 d0 = c4 ^ ROL_BI_1(c1);
+        uint2 d1 = c0 ^ ROL_BI_1(c2);
+        uint2 d2 = c1 ^ ROL_BI_1(c3);
+        uint2 d3 = c2 ^ ROL_BI_1(c4);
+        uint2 d4 = c3 ^ ROL_BI_1(c0);
+
+        s[0] ^= d0;
+        uint2 t = s[1];
+        s[1]  = ROL_BI_EVEN(s[6]  ^ d1, 22u);
+        s[6]  = ROL_BI_EVEN(s[9]  ^ d4, 10u);
+        s[9]  = ROL_BI_ODD(s[22] ^ d2, 30u);
+        s[22] = ROL_BI_ODD(s[14] ^ d4, 19u);
+        s[14] = ROL_BI_EVEN(s[20] ^ d0, 9u);
+        s[20] = ROL_BI_EVEN(s[2]  ^ d2, 31u);
+        s[2]  = ROL_BI_ODD(s[12] ^ d2, 21u);
+        s[12] = ROL_BI_ODD(s[13] ^ d3, 12u);
+        s[13] = ROL_BI_EVEN(s[19] ^ d4, 4u);
+        s[19] = ROL_BI_EVEN(s[23] ^ d3, 28u);
+        s[23] = ROL_BI_ODD(s[15] ^ d0, 20u);
+        s[15] = ROL_BI_ODD(s[4]  ^ d4, 13u);
+        s[4]  = ROL_BI_EVEN(s[24] ^ d4, 7u);
+        s[24] = ROL_BI_EVEN(s[21] ^ d1, 1u);
+        s[21] = ROL_BI_ODD(s[8]  ^ d3, 27u);
+        s[8]  = ROL_BI_ODD(s[16] ^ d1, 22u);
+        s[16] = ROL_BI_EVEN(s[5]  ^ d0, 18u);
+        s[5]  = ROL_BI_EVEN(s[3]  ^ d3, 14u);
+        s[3]  = ROL_BI_ODD(s[18] ^ d3, 10u);
+        s[18] = ROL_BI_ODD(s[17] ^ d2, 7u);
+        s[17] = ROL_BI_EVEN(s[11] ^ d1, 5u);
+        s[11] = ROL_BI_EVEN(s[7]  ^ d2, 3u);
+        s[7]  = ROL_BI_ODD(s[10] ^ d0, 1u);
+        s[10] = ROL_BI_1(t ^ d1);
+
+        BI_CHI_ROW(s[0],  s[1],  s[2],  s[3],  s[4]);
+        BI_CHI_ROW(s[5],  s[6],  s[7],  s[8],  s[9]);
+        BI_CHI_ROW(s[10], s[11], s[12], s[13], s[14]);
+        BI_CHI_ROW(s[15], s[16], s[17], s[18], s[19]);
+        BI_CHI_ROW(s[20], s[21], s[22], s[23], s[24]);
+        s[0] ^= rc_bi[r];
+    }
+}
+
+static inline ulong2 shake_h_bi(
+    uint2 pk0, uint2 pk1, uint2 ad0, uint2 ad1, uint2 ad2,
+    uint2 ad3, ulong2 left, ulong2 right,
+    constant uint2* rc_bi
+) {
+    uint2 s[25];
+    s[0] = pk0; s[1] = pk1;
+    s[2] = ad0; s[3] = ad1; s[4] = ad2; s[5] = ad3;
+    s[6] = to_bi(left.x);  s[7] = to_bi(left.y);
+    s[8] = to_bi(right.x); s[9] = to_bi(right.y);
+    s[10] = uint2(0x7u, 0x3u); // to_bi(0x1FUL)
+    for (uint i = 11u; i < 25u; i++) s[i] = uint2(0u, 0u);
+    s[16] = uint2(0u, 0x80000000u); // to_bi(1UL << 63)
+    keccak_f1600_bi(s, rc_bi);
+    return ulong2(from_bi(s[0]), from_bi(s[1]));
+}
+
 inline ulong2 shake_f_reg(
     constant ShakeGpuParams& p,
     ulong ad0, ulong ad1, ulong ad2, ulong ad3,
@@ -408,29 +476,29 @@ kernel void shake_wots_tl_1d_soa(
 
     uint base_off = bi * (per_sig_leaves * 35u) + leaf_idx;
 
-    ulong st[25];
-    for (uint i = 0u; i < 25u; i++) st[i] = 0UL;
+    uint2 st[25];
+    for (uint i = 0u; i < 25u; i++) st[i] = uint2(0u, 0u);
 
-    st[0] = p.pk_seed[0];
-    st[1] = p.pk_seed[1];
-    st[2] = ulong(layer) << 24;
-    st[3] = bswap64(tree);
-    st[4] = make_adrs2(1u, leaf);
-    st[5] = 0UL;
+    st[0] = to_bi(p.pk_seed[0]);
+    st[1] = to_bi(p.pk_seed[1]);
+    st[2] = to_bi(ulong(layer) << 24);
+    st[3] = to_bi(bswap64(tree));
+    st[4] = to_bi(make_adrs2(1u, leaf));
+    st[5] = uint2(0u, 0u);
 
     uint pos = 6u;
     for (uint c = 0u; c < 35u; c++) {
         ulong2 nd = wots_ends[base_off + c * per_sig_leaves];
-        st[pos++] ^= nd.x;
-        if (pos == 17u) { keccak_f1600_reg(st, rc); pos = 0u; }
-        st[pos++] ^= nd.y;
-        if (pos == 17u) { keccak_f1600_reg(st, rc); pos = 0u; }
+        st[pos++] ^= to_bi(nd.x);
+        if (pos == 17u) { keccak_f1600_bi(st, p.rc_bi); pos = 0u; }
+        st[pos++] ^= to_bi(nd.y);
+        if (pos == 17u) { keccak_f1600_bi(st, p.rc_bi); pos = 0u; }
     }
-    st[pos] ^= 0x1FUL;
-    st[16] ^= 0x8000000000000000UL;
-    keccak_f1600_reg(st, rc);
+    st[pos] ^= uint2(0x7u, 0x3u); // to_bi(0x1FUL)
+    st[16] ^= uint2(0u, 0x80000000u);
+    keccak_f1600_bi(st, p.rc_bi);
 
-    xmss_leaves_out[gid] = ulong2(st[0], st[1]);
+    xmss_leaves_out[gid] = ulong2(from_bi(st[0]), from_bi(st[1]));
 }
 
 // Pass 3: In-encoder XMSS Merkle reduction in 8 KB threadgroup memory.
@@ -459,9 +527,11 @@ kernel void shake_xmss_merkle_tg(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    ulong ad0 = ulong(layer) << 24;
-    ulong ad1 = bswap64(p.layer_trees[layer]);
-    ulong ad2 = make_adrs2(2u, 0u);
+    uint2 pk0 = to_bi(p.pk_seed[0]);
+    uint2 pk1 = to_bi(p.pk_seed[1]);
+    uint2 ad0 = to_bi(ulong(layer) << 24);
+    uint2 ad1 = to_bi(bswap64(p.layer_trees[layer]));
+    uint2 ad2 = to_bi(make_adrs2(2u, 0u));
     uint target = p.layer_leaves[layer];
     uint width = n_leaves;
     uint auth_base = (bi * active_layers + layer) * hp;
@@ -473,7 +543,7 @@ kernel void shake_xmss_merkle_tg(
         uint next_w = width >> 1u;
         ulong2 parent = ulong2(0UL);
         if (tid < next_w) {
-            parent = shake_h_reg(p, ad0, ad1, ad2, make_adrs3(h, tid), nodes[2u * tid], nodes[2u * tid + 1u], rc);
+            parent = shake_h_bi(pk0, pk1, ad0, ad1, ad2, to_bi(make_adrs3(h, tid)), nodes[2u * tid], nodes[2u * tid + 1u], p.rc_bi);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (tid < next_w) {

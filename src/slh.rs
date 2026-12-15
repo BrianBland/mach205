@@ -100,29 +100,9 @@ pub fn merkle_reduce_with_auth(
     base_leaf_idx: u32,
     target_local_idx: usize,
 ) -> (Node, Vec<Node>) {
-    let mut auth = Vec::with_capacity(height);
-    let mut idx = target_local_idx;
-    let mut level_base = base_leaf_idx;
-
-    for h in 1..=height {
-        auth.push(level[idx ^ 1]);
-        let next_len = level.len() / 2;
-        level_base >>= 1;
-        let mut next = vec![[0u32; 4]; next_len];
-        let mut p = 0usize;
-        while p + 4 <= next_len {
-            let out = mid.hash_h_4way(m0, h as u32, level_base + p as u32, &level[2 * p..2 * p + 8]);
-            next[p..p + 4].copy_from_slice(&out);
-            p += 4;
-        }
-        while p < next_len {
-            next[p] = mid.hash_h(m0, h as u32, level_base + p as u32, level[2 * p], level[2 * p + 1]);
-            p += 1;
-        }
-        level = next;
-        idx >>= 1;
-    }
-    (level[0], auth)
+    let mut auth = vec![[0u32; 4]; height];
+    let root = mid.xmss_merkle_inplace(m0, height, base_leaf_idx, target_local_idx, &mut level, &mut auth);
+    (root, auth)
 }
 
 /// Precomputed top-layer XMSS tree (`d - 1`). 100% FIPS 205 compliant (bit-identical signatures!).

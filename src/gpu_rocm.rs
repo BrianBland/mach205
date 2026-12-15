@@ -839,18 +839,15 @@ impl RocmSlhEngine {
             let j = gpu_layers + off_i;
             let m0_t = adrs_m0(j as u8, layer_trees[j], ADRS_TREE, 0);
             let lvl = &mut cpu_layer_leaves[off_i * P::XMSS_LEAVES..(off_i + 1) * P::XMSS_LEAVES];
-            let mut width = P::XMSS_LEAVES;
-            let mut idx = layer_leaves[j] as usize;
-            for h in 1..=P::HP {
-                cpu_auths[off_i * P::HP + (h - 1)] = lvl[idx ^ 1];
-                let next_len = width >> 1;
-                for p in 0..next_len {
-                    lvl[p] = sk.midstate.hash_h(m0_t, h as u32, p as u32, lvl[2 * p], lvl[2 * p + 1]);
-                }
-                width = next_len;
-                idx >>= 1;
-            }
-            cpu_roots[off_i] = lvl[0];
+            let auth = &mut cpu_auths[off_i * P::HP..(off_i + 1) * P::HP];
+            cpu_roots[off_i] = sk.midstate.xmss_merkle_inplace(
+                m0_t,
+                P::HP,
+                0,
+                layer_leaves[j] as usize,
+                lvl,
+                auth,
+            );
         }
 
         if gpu_layers > 0 {
@@ -1047,18 +1044,15 @@ impl RocmSlhEngine {
             let j = gpu_layers + off_i;
             let m0_t = adrs_m0(j as u8, layer_trees[j], ADRS_TREE, 0);
             let lvl = &mut cpu_layer_leaves[off_i * P::XMSS_LEAVES..(off_i + 1) * P::XMSS_LEAVES];
-            let mut width = P::XMSS_LEAVES;
-            let mut idx = layer_leaves[j] as usize;
-            for h in 1..=P::HP {
-                cpu_auths[off_i * P::HP + (h - 1)] = lvl[idx ^ 1];
-                let next_len = width >> 1;
-                for p in 0..next_len {
-                    lvl[p] = sk.midstate.hash_h(m0_t, h as u32, p as u32, lvl[2 * p], lvl[2 * p + 1]);
-                }
-                width = next_len;
-                idx >>= 1;
-            }
-            cpu_roots[off_i] = lvl[0];
+            let auth = &mut cpu_auths[off_i * P::HP..(off_i + 1) * P::HP];
+            cpu_roots[off_i] = sk.midstate.xmss_merkle_inplace(
+                m0_t,
+                P::HP,
+                0,
+                layer_leaves[j] as usize,
+                lvl,
+                auth,
+            );
         }
 
         if gpu_layers > 0 {
@@ -1305,19 +1299,22 @@ impl RocmSlhEngine {
                     let (_, _, _, ref lt, ref ll) = parsed[bi];
                     let m0_t = adrs_m0(j as u8, lt[j], ADRS_TREE, 0);
                     let start = t * P::XMSS_LEAVES;
-                    let mut lvl = cpu_leaves[start..start + P::XMSS_LEAVES].to_vec();
-                    let mut idx = ll[j] as usize;
-                    for h in 1..=P::HP {
-                        unsafe { *cpu_auths_p.ptr().add(t * P::HP + (h - 1)) = lvl[idx ^ 1]; }
-                        let next_len = lvl.len() / 2;
-                        let mut next = vec![[0u32; 4]; next_len];
-                        for p in 0..next_len {
-                            next[p] = sk.midstate.hash_h(m0_t, h as u32, p as u32, lvl[2 * p], lvl[2 * p + 1]);
-                        }
-                        lvl = next;
-                        idx >>= 1;
+                    let mut lvl = [[0u32; 4]; 512];
+                    lvl[..P::XMSS_LEAVES].copy_from_slice(&cpu_leaves[start..start + P::XMSS_LEAVES]);
+                    let mut auth = [[0u32; 4]; 9];
+                    let root = sk.midstate.xmss_merkle_inplace(
+                        m0_t,
+                        P::HP,
+                        0,
+                        ll[j] as usize,
+                        &mut lvl[..P::XMSS_LEAVES],
+                        &mut auth[..P::HP],
+                    );
+                    unsafe {
+                        let ap = cpu_auths_p.ptr().add(t * P::HP);
+                        ptr::copy_nonoverlapping(auth.as_ptr(), ap, P::HP);
+                        *cpu_roots_p.ptr().add(t) = root;
                     }
-                    unsafe { *cpu_roots_p.ptr().add(t) = lvl[0]; }
                 }
             });
 

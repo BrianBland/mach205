@@ -2046,6 +2046,101 @@ impl Sha256Midstate {
         )
     }
 
+    /// Zero-allocation in-place XMSS Merkle reduction (16-way AVX-512 + 4-stream SHA-NI + scalar tail).
+    pub fn xmss_merkle_inplace(
+        &self,
+        m0: [u32; 4],
+        hp: usize,
+        base_leaf_idx: u32,
+        target_local_idx: usize,
+        leaves: &mut [Node],
+        auth_out: &mut [Node],
+    ) -> Node {
+        if std::is_x86_feature_detected!("avx512f") {
+            unsafe {
+                self.xmss_merkle_inplace_avx512(m0, hp, base_leaf_idx, target_local_idx, leaves, auth_out)
+            }
+        } else {
+            let mut width = leaves.len();
+            let mut idx = target_local_idx;
+            let mut level_base = base_leaf_idx;
+            for (h_idx, slot) in auth_out.iter_mut().enumerate().take(hp) {
+                *slot = leaves[idx ^ 1];
+                let next_len = width >> 1;
+                level_base >>= 1;
+                let h = (h_idx + 1) as u32;
+                let mut p = 0usize;
+                while p + 4 <= next_len {
+                    let out = self.hash_h_4way(m0, h, level_base + p as u32, &leaves[2 * p..2 * p + 8]);
+                    leaves[p..p + 4].copy_from_slice(&out);
+                    p += 4;
+                }
+                while p < next_len {
+                    leaves[p] = self.hash_h(m0, h, level_base + p as u32, leaves[2 * p], leaves[2 * p + 1]);
+                    p += 1;
+                }
+                width = next_len;
+                idx >>= 1;
+            }
+            leaves[0]
+        }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    unsafe fn xmss_merkle_inplace_avx512(
+        &self,
+        m0: [u32; 4],
+        hp: usize,
+        base_leaf_idx: u32,
+        target_local_idx: usize,
+        leaves: &mut [Node],
+        auth_out: &mut [Node],
+    ) -> Node {
+        unsafe {
+            let init = self.state();
+            let mut width = leaves.len();
+            let mut idx = target_local_idx;
+            let mut level_base = base_leaf_idx;
+            let mut lefts = [[0u32; 4]; 16];
+            let mut rights = [[0u32; 4]; 16];
+            let mut idxs = [0u32; 16];
+            let mut tmp16 = [[0u32; 4]; 16];
+            for (h_idx, slot) in auth_out.iter_mut().enumerate().take(hp) {
+                *slot = leaves[idx ^ 1];
+                let next_len = width >> 1;
+                level_base >>= 1;
+                let h = (h_idx + 1) as u32;
+                let mut p = 0usize;
+                while p + 16 <= next_len {
+                    for l in 0..16 {
+                        idxs[l] = level_base + (p + l) as u32;
+                        lefts[l] = leaves[2 * (p + l)];
+                        rights[l] = leaves[2 * (p + l) + 1];
+                    }
+                    let lv = load_16_nodes(&lefts);
+                    let rv = load_16_nodes(&rights);
+                    let tv = _mm512_loadu_si512(idxs.as_ptr() as *const __m512i);
+                    let out = hash_h_16way_avx512(&init, m0, h, tv, &lv, &rv);
+                    store_16_nodes(&out, &mut tmp16);
+                    leaves[p..p + 16].copy_from_slice(&tmp16);
+                    p += 16;
+                }
+                while p + 4 <= next_len {
+                    let out = self.hash_h_4way(m0, h, level_base + p as u32, &leaves[2 * p..2 * p + 8]);
+                    leaves[p..p + 4].copy_from_slice(&out);
+                    p += 4;
+                }
+                while p < next_len {
+                    leaves[p] = self.hash_h(m0, h, level_base + p as u32, leaves[2 * p], leaves[2 * p + 1]);
+                    p += 1;
+                }
+                width = next_len;
+                idx >>= 1;
+            }
+            leaves[0]
+        }
+    }
+
     pub fn hash_f_4way_var(&self, m0: [u32; 4], word6: [u32; 4], word7: [u32; 4], inputs: [Node; 4]) -> [Node; 4] {
         if std::is_x86_feature_detected!("sha")
             && std::is_x86_feature_detected!("avx512vl")

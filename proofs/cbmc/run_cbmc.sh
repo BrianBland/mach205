@@ -20,7 +20,7 @@ def strip_msl(src: str, extra_types=False) -> str:
     # Drop MSL C++ ref-output helper shake_f_bi (verified directly via bit-interleaving proofs below)
     src = re.sub(r'inline void shake_f_bi\(.*?^}\n', '', src, flags=re.S | re.M)
     src = re.sub(r'__attribute__\(\(noinline\)\) static void keccak_f1600_bi\(.*?^}\n', '', src, flags=re.S | re.M)
-    src = re.sub(r'static inline ulong2 shake_h_bi\(.*?^}\n', '', src, flags=re.S | re.M)
+    src = re.sub(r'static inline void shake_h_bi\(.*?^}\n', '', src, flags=re.S | re.M)
     # Replace MSL address-space qualifiers & vector constructors
     src = re.sub(r'\bconstant\s+SlhGpuParams&\s+p\b', 'const SlhGpuParams* p_ptr', src)
     src = re.sub(r'\bconstant\s+ShakeGpuParams&\s+p\b', 'const ShakeGpuParams* p_ptr', src)

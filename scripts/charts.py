@@ -339,7 +339,7 @@ def generate_all() -> None:
     ]
     m4_shake_128s = [
         ("mach205 GPU +d2", 1.745, "mach_gpu", True),
-        ("mach205 GPU stateless", 2.40, "mach_gpu", True),
+        ("mach205 GPU stateless", 2.36, "mach_gpu", True),
         ("rust-pq Metal GPU", 4.46, "rustpq", False),
         ("mach205 CPU 14T +d2", 8.635, "mach_cpu", True),
         ("mach205 CPU 14T", 12.2, "mach_cpu", True),
@@ -389,7 +389,7 @@ def generate_all() -> None:
         ("mach205 CPU 28T stateless", 0.939, "mach_cpu", True),
         ("fastslhdsa 28T stateless", 0.990, "fastslh", False),
         ("fastslhdsa 1T", 12.94, "fastslh", False),
-        ("mach205 CPU 1T AVX-512", 14.18, "mach_cpu", True),
+        ("mach205 CPU 1T AVX-512", 14.01, "mach_cpu", True),
         ("slh-dsa 0.2.0 (1T)", 111.5, "other", False),
         ("fips205 0.5.0 (1T)", 193.6, "other", False),
     ]
@@ -410,7 +410,7 @@ def generate_all() -> None:
 
     # 4. AMD Strix Halo Zen 5 + Radeon 8060S — Verify (1T latency & Distinct-Key Batch Verify)
     z5_v_1t = [
-        ("mach205 1T", "mach_gpu", [25.0, 71.0, 68.0, 176.0]),
+        ("mach205 1T", "mach_gpu", [25.0, 66.0, 68.0, 176.0]),
         ("fastslhdsa 1T", "fastslh", [26.5, 64.3, 65.4, 170.1]),
         ("slh-dsa 1T", "other", [130.6, 361.3, 488.8, 1362.7]),
         ("fips205 1T", "mach_port", [199.4, 556.3, 1389.8, 3888.4]),

@@ -351,21 +351,24 @@ __attribute__((noinline)) static void keccak_f1600_bi(thread uint2 s[25], consta
     }
 }
 
-static inline ulong2 shake_h_bi(
+static inline void shake_h_bi(
     uint2 pk0, uint2 pk1, uint2 ad0, uint2 ad1, uint2 ad2,
-    uint2 ad3, ulong2 left, ulong2 right,
-    constant uint2* rc_bi
+    uint2 ad3, uint2 l0, uint2 l1, uint2 r0, uint2 r1,
+    constant uint2* rc_bi,
+    thread uint2& out0,
+    thread uint2& out1
 ) {
     uint2 s[25];
     s[0] = pk0; s[1] = pk1;
     s[2] = ad0; s[3] = ad1; s[4] = ad2; s[5] = ad3;
-    s[6] = to_bi(left.x);  s[7] = to_bi(left.y);
-    s[8] = to_bi(right.x); s[9] = to_bi(right.y);
+    s[6] = l0;  s[7] = l1;
+    s[8] = r0;  s[9] = r1;
     s[10] = uint2(0x7u, 0x3u); // to_bi(0x1FUL)
     for (uint i = 11u; i < 25u; i++) s[i] = uint2(0u, 0u);
     s[16] = uint2(0u, 0x80000000u); // to_bi(1UL << 63)
     keccak_f1600_bi(s, rc_bi);
-    return ulong2(from_bi(s[0]), from_bi(s[1]));
+    out0 = s[0];
+    out1 = s[1];
 }
 
 inline ulong2 shake_f_reg(
@@ -452,7 +455,11 @@ kernel void shake_wots_chains_1d_soa(
         shake_f_bi(pk0, pk1, ad0, ad1, ad2_hash, ad3, v0, v1, p.rc_bi, v0, v1);
     }
 
-    wots_ends[gid] = ulong2(from_bi(v0), from_bi(v1));
+    // Store bit-interleaved directly (StorageModePrivate) -> zero from_bi/to_bi between Pass 1 & Pass 2!
+    wots_ends[gid] = ulong2(
+        ulong(v0.x) | (ulong(v0.y) << 32),
+        ulong(v1.x) | (ulong(v1.y) << 32)
+    );
 }
 
 // Pass 2: 1D SoA coalesced T_35 (5 Keccak-f[1600] permutations per leaf!)
@@ -486,19 +493,73 @@ kernel void shake_wots_tl_1d_soa(
     st[4] = to_bi(make_adrs2(1u, leaf));
     st[5] = uint2(0u, 0u);
 
-    uint pos = 6u;
-    for (uint c = 0u; c < 35u; c++) {
-        ulong2 nd = wots_ends[base_off + c * per_sig_leaves];
-        st[pos++] ^= to_bi(nd.x);
-        if (pos == 17u) { keccak_f1600_bi(st, p.rc_bi); pos = 0u; }
-        st[pos++] ^= to_bi(nd.y);
-        if (pos == 17u) { keccak_f1600_bi(st, p.rc_bi); pos = 0u; }
-    }
-    st[pos] ^= uint2(0x7u, 0x3u); // to_bi(0x1FUL)
+    #define LD_END_BI(idx, out0, out1) do { \
+        ulong2 _raw = wots_ends[base_off + (idx) * per_sig_leaves]; \
+        (out0) = uint2(uint(_raw.x), uint(_raw.x >> 32)); \
+        (out1) = uint2(uint(_raw.y), uint(_raw.y >> 32)); \
+    } while (0)
+
+    uint2 e0, e1, n5_0, n5_1, n22_0, n22_1;
+    // Block 0: header(6) + nodes 0..4 (10) + node 5.x (1) = 17 lanes
+    LD_END_BI(0u, e0, e1);  st[6]  ^= e0; st[7]  ^= e1;
+    LD_END_BI(1u, e0, e1);  st[8]  ^= e0; st[9]  ^= e1;
+    LD_END_BI(2u, e0, e1);  st[10] ^= e0; st[11] ^= e1;
+    LD_END_BI(3u, e0, e1);  st[12] ^= e0; st[13] ^= e1;
+    LD_END_BI(4u, e0, e1);  st[14] ^= e0; st[15] ^= e1;
+    LD_END_BI(5u, n5_0, n5_1); st[16] ^= n5_0;
+    keccak_f1600_bi(st, p.rc_bi);
+
+    // Block 1: node 5.y (1) + nodes 6..13 (16) = 17 lanes
+    st[0] ^= n5_1;
+    LD_END_BI(6u, e0, e1);  st[1]  ^= e0; st[2]  ^= e1;
+    LD_END_BI(7u, e0, e1);  st[3]  ^= e0; st[4]  ^= e1;
+    LD_END_BI(8u, e0, e1);  st[5]  ^= e0; st[6]  ^= e1;
+    LD_END_BI(9u, e0, e1);  st[7]  ^= e0; st[8]  ^= e1;
+    LD_END_BI(10u, e0, e1); st[9]  ^= e0; st[10] ^= e1;
+    LD_END_BI(11u, e0, e1); st[11] ^= e0; st[12] ^= e1;
+    LD_END_BI(12u, e0, e1); st[13] ^= e0; st[14] ^= e1;
+    LD_END_BI(13u, e0, e1); st[15] ^= e0; st[16] ^= e1;
+    keccak_f1600_bi(st, p.rc_bi);
+
+    // Block 2: nodes 14..21 (16) + node 22.x (1) = 17 lanes
+    LD_END_BI(14u, e0, e1); st[0]  ^= e0; st[1]  ^= e1;
+    LD_END_BI(15u, e0, e1); st[2]  ^= e0; st[3]  ^= e1;
+    LD_END_BI(16u, e0, e1); st[4]  ^= e0; st[5]  ^= e1;
+    LD_END_BI(17u, e0, e1); st[6]  ^= e0; st[7]  ^= e1;
+    LD_END_BI(18u, e0, e1); st[8]  ^= e0; st[9]  ^= e1;
+    LD_END_BI(19u, e0, e1); st[10] ^= e0; st[11] ^= e1;
+    LD_END_BI(20u, e0, e1); st[12] ^= e0; st[13] ^= e1;
+    LD_END_BI(21u, e0, e1); st[14] ^= e0; st[15] ^= e1;
+    LD_END_BI(22u, n22_0, n22_1); st[16] ^= n22_0;
+    keccak_f1600_bi(st, p.rc_bi);
+
+    // Block 3: node 22.y (1) + nodes 23..30 (16) = 17 lanes
+    st[0] ^= n22_1;
+    LD_END_BI(23u, e0, e1); st[1]  ^= e0; st[2]  ^= e1;
+    LD_END_BI(24u, e0, e1); st[3]  ^= e0; st[4]  ^= e1;
+    LD_END_BI(25u, e0, e1); st[5]  ^= e0; st[6]  ^= e1;
+    LD_END_BI(26u, e0, e1); st[7]  ^= e0; st[8]  ^= e1;
+    LD_END_BI(27u, e0, e1); st[9]  ^= e0; st[10] ^= e1;
+    LD_END_BI(28u, e0, e1); st[11] ^= e0; st[12] ^= e1;
+    LD_END_BI(29u, e0, e1); st[13] ^= e0; st[14] ^= e1;
+    LD_END_BI(30u, e0, e1); st[15] ^= e0; st[16] ^= e1;
+    keccak_f1600_bi(st, p.rc_bi);
+
+    // Block 4: nodes 31..34 (8) + SHAKE256 pad at lane 8 and 16
+    LD_END_BI(31u, e0, e1); st[0] ^= e0; st[1] ^= e1;
+    LD_END_BI(32u, e0, e1); st[2] ^= e0; st[3] ^= e1;
+    LD_END_BI(33u, e0, e1); st[4] ^= e0; st[5] ^= e1;
+    LD_END_BI(34u, e0, e1); st[6] ^= e0; st[7] ^= e1;
+    #undef LD_END_BI
+    st[8]  ^= uint2(0x7u, 0x3u);
     st[16] ^= uint2(0u, 0x80000000u);
     keccak_f1600_bi(st, p.rc_bi);
 
-    xmss_leaves_out[gid] = ulong2(from_bi(st[0]), from_bi(st[1]));
+    // Keep bit-interleaved in StorageModePrivate buf_xmss_leaves -> zero from_bi/to_bi before Pass 3!
+    xmss_leaves_out[gid] = ulong2(
+        ulong(st[0].x) | (ulong(st[0].y) << 32),
+        ulong(st[1].x) | (ulong(st[1].y) << 32)
+    );
 }
 
 // Pass 3: In-encoder XMSS Merkle reduction in 8 KB threadgroup memory.
@@ -521,9 +582,12 @@ kernel void shake_xmss_merkle_tg(
     uint hp = p.hp;
     uint leaf_base = (bi * active_layers + layer) * n_leaves;
 
-    threadgroup ulong2 nodes[512];
+    threadgroup uint2 nodes0[512];
+    threadgroup uint2 nodes1[512];
     for (uint i = tid; i < n_leaves; i += tg_size) {
-        nodes[i] = xmss_leaves_in[leaf_base + i];
+        ulong2 raw = xmss_leaves_in[leaf_base + i];
+        nodes0[i] = uint2(uint(raw.x), uint(raw.x >> 32));
+        nodes1[i] = uint2(uint(raw.y), uint(raw.y >> 32));
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -538,16 +602,24 @@ kernel void shake_xmss_merkle_tg(
 
     for (uint h = 1u; width > 1u; h++) {
         if (tid == 0u) {
-            xmss_auths_out[auth_base + (h - 1u)] = nodes[target ^ 1u];
+            uint sib = target ^ 1u;
+            xmss_auths_out[auth_base + (h - 1u)] = ulong2(from_bi(nodes0[sib]), from_bi(nodes1[sib]));
         }
         uint next_w = width >> 1u;
-        ulong2 parent = ulong2(0UL);
+        uint2 p0 = uint2(0u, 0u);
+        uint2 p1 = uint2(0u, 0u);
         if (tid < next_w) {
-            parent = shake_h_bi(pk0, pk1, ad0, ad1, ad2, to_bi(make_adrs3(h, tid)), nodes[2u * tid], nodes[2u * tid + 1u], p.rc_bi);
+            shake_h_bi(
+                pk0, pk1, ad0, ad1, ad2, to_bi(make_adrs3(h, tid)),
+                nodes0[2u * tid], nodes1[2u * tid],
+                nodes0[2u * tid + 1u], nodes1[2u * tid + 1u],
+                p.rc_bi, p0, p1
+            );
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (tid < next_w) {
-            nodes[tid] = parent;
+            nodes0[tid] = p0;
+            nodes1[tid] = p1;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         width = next_w;
@@ -555,6 +627,6 @@ kernel void shake_xmss_merkle_tg(
     }
 
     if (tid == 0u) {
-        xmss_roots_out[bi * active_layers + layer] = nodes[0];
+        xmss_roots_out[bi * active_layers + layer] = ulong2(from_bi(nodes0[0]), from_bi(nodes1[0]));
     }
 }

@@ -44,8 +44,8 @@ Hardware: 10 P-cores + 4 E-cores, ARMv8 `sha2`/`sha3`, 32-core Metal GPU.
 | **`mach205` CPU multi-core (stateless)** | **12.2 ms** (`11.6` min, 14T) | **24.7×** | *(see 1c)* | — | **654 µs** (`639` min, 10T) | **21.9×** | *(see 1c)* | — |
 | **`mach205` CPU multi-core (+cache)** | **10.4 ms** (`top`) / **8.64 ms** (`d=2`, 14T) | **29.0× / 34.9×** | *(see 1c)* | — | **553 µs** (`514` min, d=5) | **25.9×** | *(see 1c)* | — |
 | `rust-pq 0.2.0` (`slhdsa-metal` GPU) | 4.46 ms | 67.6× | — | — | 801 µs | 17.9× | — | — |
-| **`mach205` Metal GPU (stateless)** | **2.40 ms** (`2.34` min, 14T) | **125.7×** | *(CPU faster for 1×)* | — | **443 µs** (`396` min, 10T) | **32.3×** | *(CPU faster for 1×)* | — |
-| **`mach205` Metal GPU (+cached)** | **2.06 ms** (`top`) / **1.745 ms** (`d=2`) | **146.4× / 172.8×** | — | — | **424 µs** (`370` min, d=5) | **33.7×** | — | — |
+| **`mach205` Metal GPU (stateless)** | **2.36 ms** (`2.29` min, 14T) | **127.8×** | *(CPU faster for 1×)* | — | **443 µs** (`396` min, 10T) | **32.3×** | *(CPU faster for 1×)* | — |
+| **`mach205` Metal GPU (+cached)** | **2.06 ms** (`top`) / **1.745 ms** (`d=2`, `1.69` min) | **146.4× / 172.8×** | — | — | **424 µs** (`370` min, d=5) | **33.7×** | — | — |
 
 > †`fastslhdsa 0.1.0` built from source (`gakonst/fastslhdsa`, Zig 0.17.1, `-Doptimize=ReleaseFast -Dcpu=native`) using its unhardened Zig API (`sign-unh` / `sched-unh` / `cached-unh`) for an apples-to-apples comparison. Its default fault-hardened signing path (`sign` / C ABI, which recomputes roots and verifies before release) is shown in parentheses (~2× sign cost; verify has no hardening overhead).
 
@@ -57,7 +57,7 @@ Head-to-head on Apple M4 Max: Batch Sign (`B = 16`, stateless) and Distinct-Key 
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **`SHA2-128s`** | 8.98 ms/sig (`111`/s) | 1.08 ms/sig (`928`/s) | **0.811 ms/sig** (`1,233`/s; +top **`0.698 ms`**) | 7.36 µs/sig (`135.9k`/s) | 4.10 µs/sig (`244.2k`/s) | **3.20 µs/sig** (**`312.2k`/s**) | **1.40 µs/sig** (**`712.9k`/s**, `5.2×` vs `slh-dsa`) |
 | **`SHA2-128f`** | 426.9 µs/sig (`2,342`/s) | **76.8 µs/sig** (`13,028`/s, GPU) | 166.4 µs/sig (`6,009`/s, CPU) | 22.29 µs/sig (`44.9k`/s) | 11.52 µs/sig (`86.8k`/s) | **9.84 µs/sig** (**`101.7k`/s**) | **5.28 µs/sig** (**`189.5k`/s**, `4.2×` vs `slh-dsa`) |
-| **`SHAKE-128s`** | 42.46 ms/sig (`24`/s) | 4.71 ms/sig (`213`/s) | **2.148 ms/sig** (`466`/s, GPU) | 28.83 µs/sig (`34.7k`/s) | 22.52 µs/sig (`44.4k`/s) | **11.01 µs/sig** (**`90.8k`/s**) | **2.55 µs/sig** (**`392.6k`/s**, `11.3×` vs `slh-dsa`) |
+| **`SHAKE-128s`** | 42.46 ms/sig (`24`/s) | 4.71 ms/sig (`213`/s) | **2.143 ms/sig** (`467`/s, GPU) | 28.83 µs/sig (`34.7k`/s) | 22.52 µs/sig (`44.4k`/s) | **11.01 µs/sig** (**`90.8k`/s**) | **2.55 µs/sig** (**`392.6k`/s**, `11.3×` vs `slh-dsa`) |
 | **`SHAKE-128f`** | 1.922 ms/sig (`520`/s) | 254 µs/sig (`3,937`/s) | **232 µs/sig** (`4,309`/s, GPU) | 88.56 µs/sig (`11.3k`/s) | 53.19 µs/sig (`18.8k`/s) | **34.50 µs/sig** (**`29.0k`/s**) | **8.32 µs/sig** (**`120.1k`/s**, `10.6×` vs `slh-dsa`) |
 
 ---
@@ -72,7 +72,7 @@ Hardware: 16c / 32t Zen 5 @ 5.19 GHz, AVX-512 + SHA-NI, 40-CU Radeon 8060S (`gfx
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `fips205 0.5.0` (`+sha2/asm`) | 193.6 ms | 0.58× | 199.4 µs | 0.65× | 9.65 ms | 0.55× | 556.3 µs | 0.65× |
 | **`slh-dsa 0.2.0` (`+sha2/asm`, ref)** | **111.5 ms** | **1.0×** | **130.6 µs** | **1.0×** | **5.30 ms** | **1.0×** | **361.3 µs** | **1.0×** |
-| **`mach205` CPU 1T (AVX-512 + 4w SHA-NI)** | **14.18 ms** (`14.11` min) | **7.9×** | **25.0 µs** (`23` min) | **5.2×** | **0.812 ms** (`0.806` min) | **6.5×** | **71.0 µs** (`70` min) | **5.1×** |
+| **`mach205` CPU 1T (AVX-512 + 4w SHA-NI)** | **14.01 ms** (`13.95` min) | **8.0×** | **25.0 µs** (`23` min) | **5.2×** | **0.779 ms** (`0.768` min) | **6.8×** | **66.0 µs** (`65` min) | **5.5×** |
 | `fastslhdsa 0.1.0` (1T, unhardened†) | **12.94 ms** (`24.3` hard.) | **8.6×** | 26.5 µs (`23.4` min) | 4.9× | **0.739 ms** (`1.49` hard.) | **7.2×** | **64.3 µs** (`63.4` min) | **5.6×** |
 | `fastslhdsa 0.1.0` (MT, unhardened†) | 0.990 ms (28T; `0.743` +d2) | 112.6× | *(see 2c)* | — | **70.4 µs** (16T) | **75.3×** | *(see 2c)* | — |
 | **`mach205` CPU multi-core (stateless)** | **0.939 ms** (`0.880` min, 28T pinned) | **118.7×** | *(see 2c)* | — | **71 µs** (`69` min, 16T) | **74.6×** | *(see 2c)* | — |

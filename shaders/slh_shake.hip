@@ -31,7 +31,8 @@ __device__ __forceinline__ uint hip_rotl32(uint x, uint n) {
 // Pass 1 (`shake_wots_chains_1d_soa`): even/odd bit-interleaved 32-bit `u32x2` Keccak-f[1600]
 // with peeled Round-0 64-byte sparsity and truncated Round-23 output, kept bit-interleaved
 // across all 15 WOTS+ chain steps (zero per-step conversions!).
-// Passes 2-3 (`shake_wots_tl_1d_soa`, `shake_xmss_merkle_tg`): 31-register in-place 64-bit Keccak.
+// Pass 2 (`shake_wots_tl_1d_soa`): 32-bit `u32x2` bit-interleaved T_35 (reads Pass 1 bit-interleaved output directly).
+// Pass 3 (`shake_xmss_merkle_tg`): 32-bit `u32x2` bit-interleaved H (peeled R0 + truncated R23) in LDS.
 
 struct ShakeGpuParams {
     ulong pk_seed[2];       // LE u64 lanes of PK.seed (16 B)
@@ -252,76 +253,60 @@ __device__ __forceinline__ void shake_f_bi(
     out1 = b1 ^ ((~b2) & b3);
 }
 
-// 31-register in-place Keccak-f[1600] permutation for 64-bit T_35 and Merkle passes.
-__device__ __forceinline__ void keccak_f1600_reg(ulong* st, const ulong* rc) {
-    ulong a0  = st[0],  a1  = st[1],  a2  = st[2],  a3  = st[3],  a4  = st[4];
-    ulong a5  = st[5],  a6  = st[6],  a7  = st[7],  a8  = st[8],  a9  = st[9];
-    ulong a10 = st[10], a11 = st[11], a12 = st[12], a13 = st[13], a14 = st[14];
-    ulong a15 = st[15], a16 = st[16], a17 = st[17], a18 = st[18], a19 = st[19];
-    ulong a20 = st[20], a21 = st[21], a22 = st[22], a23 = st[23], a24 = st[24];
+// Full 24-round 32-bit bit-interleaved Keccak-f[1600] (Theta-merged for 1-cycle RDNA3.5 v_xor3_b32).
+__device__ __forceinline__ void keccak_f1600_bi(u32x2* st, const u32x2* rc_bi) {
+    u32x2 a0  = st[0],  a1  = st[1],  a2  = st[2],  a3  = st[3],  a4  = st[4];
+    u32x2 a5  = st[5],  a6  = st[6],  a7  = st[7],  a8  = st[8],  a9  = st[9];
+    u32x2 a10 = st[10], a11 = st[11], a12 = st[12], a13 = st[13], a14 = st[14];
+    u32x2 a15 = st[15], a16 = st[16], a17 = st[17], a18 = st[18], a19 = st[19];
+    u32x2 a20 = st[20], a21 = st[21], a22 = st[22], a23 = st[23], a24 = st[24];
 
     for (uint r = 0u; r < 24u; r++) {
-        ulong c0 = a0 ^ a5 ^ a10 ^ a15 ^ a20;
-        ulong c1 = a1 ^ a6 ^ a11 ^ a16 ^ a21;
-        ulong c2 = a2 ^ a7 ^ a12 ^ a17 ^ a22;
-        ulong c3 = a3 ^ a8 ^ a13 ^ a18 ^ a23;
-        ulong c4 = a4 ^ a9 ^ a14 ^ a19 ^ a24;
+        u32x2 c0 = (a0 ^ a5 ^ a10) ^ (a15 ^ a20);
+        u32x2 c1 = (a1 ^ a6 ^ a11) ^ (a16 ^ a21);
+        u32x2 c2 = (a2 ^ a7 ^ a12) ^ (a17 ^ a22);
+        u32x2 c3 = (a3 ^ a8 ^ a13) ^ (a18 ^ a23);
+        u32x2 c4 = (a4 ^ a9 ^ a14) ^ (a19 ^ a24);
 
-        ulong d0 = c4 ^ rol64(c1, 1u);
-        ulong d1 = c0 ^ rol64(c2, 1u);
-        ulong d2 = c1 ^ rol64(c3, 1u);
-        ulong d3 = c2 ^ rol64(c4, 1u);
-        ulong d4 = c3 ^ rol64(c0, 1u);
+        u32x2 r0 = ROL_BI_1(c1);
+        u32x2 r1 = ROL_BI_1(c2);
+        u32x2 r2 = ROL_BI_1(c3);
+        u32x2 r3 = ROL_BI_1(c4);
+        u32x2 r4 = ROL_BI_1(c0);
 
-        a0 ^= d0;
-        ulong t = a1;
-        a1  = rol64(a6  ^ d1, 44u);
-        a6  = rol64(a9  ^ d4, 20u);
-        a9  = rol64(a22 ^ d2, 61u);
-        a22 = rol64(a14 ^ d4, 39u);
-        a14 = rol64(a20 ^ d0, 18u);
-        a20 = rol64(a2  ^ d2, 62u);
-        a2  = rol64(a12 ^ d2, 43u);
-        a12 = rol64(a13 ^ d3, 25u);
-        a13 = rol64(a19 ^ d4, 8u);
-        a19 = rol64(a23 ^ d3, 56u);
-        a23 = rol64(a15 ^ d0, 41u);
-        a15 = rol64(a4  ^ d4, 27u);
-        a4  = rol64(a24 ^ d4, 14u);
-        a24 = rol64(a21 ^ d1, 2u);
-        a21 = rol64(a8  ^ d3, 55u);
-        a8  = rol64(a16 ^ d1, 45u);
-        a16 = rol64(a5  ^ d0, 36u);
-        a5  = rol64(a3  ^ d3, 28u);
-        a3  = rol64(a18 ^ d3, 21u);
-        a18 = rol64(a17 ^ d2, 15u);
-        a17 = rol64(a11 ^ d1, 10u);
-        a11 = rol64(a7  ^ d2, 6u);
-        a7  = rol64(a10 ^ d0, 3u);
-        a10 = rol64(t   ^ d1, 1u);
+        a0 = a0 ^ c4 ^ r0;
+        u32x2 t = a1;
+        a1  = ROL_BI_EVEN(a6  ^ c0 ^ r1, 22u);
+        a6  = ROL_BI_EVEN(a9  ^ c3 ^ r4, 10u);
+        a9  = ROL_BI_ODD(a22 ^ c1 ^ r2, 30u);
+        a22 = ROL_BI_ODD(a14 ^ c3 ^ r4, 19u);
+        a14 = ROL_BI_EVEN(a20 ^ c4 ^ r0, 9u);
+        a20 = ROL_BI_EVEN(a2  ^ c1 ^ r2, 31u);
+        a2  = ROL_BI_ODD(a12 ^ c1 ^ r2, 21u);
+        a12 = ROL_BI_ODD(a13 ^ c2 ^ r3, 12u);
+        a13 = ROL_BI_EVEN(a19 ^ c3 ^ r4, 4u);
+        a19 = ROL_BI_EVEN(a23 ^ c2 ^ r3, 28u);
+        a23 = ROL_BI_ODD(a15 ^ c4 ^ r0, 20u);
+        a15 = ROL_BI_ODD(a4  ^ c3 ^ r4, 13u);
+        a4  = ROL_BI_EVEN(a24 ^ c3 ^ r4, 7u);
+        a24 = ROL_BI_EVEN(a21 ^ c0 ^ r1, 1u);
+        a21 = ROL_BI_ODD(a8  ^ c2 ^ r3, 27u);
+        a8  = ROL_BI_ODD(a16 ^ c0 ^ r1, 22u);
+        a16 = ROL_BI_EVEN(a5  ^ c4 ^ r0, 18u);
+        a5  = ROL_BI_EVEN(a3  ^ c2 ^ r3, 14u);
+        a3  = ROL_BI_ODD(a18 ^ c2 ^ r3, 10u);
+        a18 = ROL_BI_ODD(a17 ^ c1 ^ r2, 7u);
+        a17 = ROL_BI_EVEN(a11 ^ c0 ^ r1, 5u);
+        a11 = ROL_BI_EVEN(a7  ^ c1 ^ r2, 3u);
+        a7  = ROL_BI_ODD(a10 ^ c4 ^ r0, 1u);
+        a10 = ROL_BI_1(t ^ c0 ^ r1);
 
-        ulong t0, t1;
-        t0 = a0 ^ ((~a1) & a2); t1 = a1 ^ ((~a2) & a3);
-        a2 = a2 ^ ((~a3) & a4); a3 = a3 ^ ((~a4) & a0); a4 = a4 ^ ((~a0) & a1);
-        a0 = t0; a1 = t1;
-
-        t0 = a5 ^ ((~a6) & a7); t1 = a6 ^ ((~a7) & a8);
-        a7 = a7 ^ ((~a8) & a9); a8 = a8 ^ ((~a9) & a5); a9 = a9 ^ ((~a5) & a6);
-        a5 = t0; a6 = t1;
-
-        t0 = a10 ^ ((~a11) & a12); t1 = a11 ^ ((~a12) & a13);
-        a12 = a12 ^ ((~a13) & a14); a13 = a13 ^ ((~a14) & a10); a14 = a14 ^ ((~a10) & a11);
-        a10 = t0; a11 = t1;
-
-        t0 = a15 ^ ((~a16) & a17); t1 = a16 ^ ((~a17) & a18);
-        a17 = a17 ^ ((~a18) & a19); a18 = a18 ^ ((~a19) & a15); a19 = a19 ^ ((~a15) & a16);
-        a15 = t0; a16 = t1;
-
-        t0 = a20 ^ ((~a21) & a22); t1 = a21 ^ ((~a22) & a23);
-        a22 = a22 ^ ((~a23) & a24); a23 = a23 ^ ((~a24) & a20); a24 = a24 ^ ((~a20) & a21);
-        a20 = t0; a21 = t1;
-
-        a0 ^= rc[r];
+        BI_CHI_ROW(a0, a1, a2, a3, a4);
+        BI_CHI_ROW(a5, a6, a7, a8, a9);
+        BI_CHI_ROW(a10, a11, a12, a13, a14);
+        BI_CHI_ROW(a15, a16, a17, a18, a19);
+        BI_CHI_ROW(a20, a21, a22, a23, a24);
+        a0 ^= rc_bi[r];
     }
 
     st[0]  = a0;  st[1]  = a1;  st[2]  = a2;  st[3]  = a3;  st[4]  = a4;
@@ -331,39 +316,127 @@ __device__ __forceinline__ void keccak_f1600_reg(ulong* st, const ulong* rc) {
     st[20] = a20; st[21] = a21; st[22] = a22; st[23] = a23; st[24] = a24;
 }
 
-__device__ __forceinline__ u64x2 shake_f_reg(
-    const ShakeGpuParams& p,
-    ulong ad0, ulong ad1, ulong ad2, ulong ad3,
-    u64x2 inp,
-    const ulong* rc
+// Bit-interleaved 32-bit SHAKE256 80-byte H (peeled sparse R0, Theta-merged R1..22, truncated R23).
+__device__ __forceinline__ void shake_h_bi(
+    u32x2 pk0, u32x2 pk1,
+    u32x2 ad0, u32x2 ad1, u32x2 ad2, u32x2 ad3,
+    u32x2 l0, u32x2 l1,
+    u32x2 r_in0, u32x2 r_in1,
+    const u32x2* rc_bi,
+    u32x2& out0,
+    u32x2& out1
 ) {
-    ulong st[25];
-    st[0] = p.pk_seed[0]; st[1] = p.pk_seed[1];
-    st[2] = ad0; st[3] = ad1; st[4] = ad2; st[5] = ad3;
-    st[6] = inp.x; st[7] = inp.y;
-    st[8] = 0x1FUL;
-    for (uint i = 9u; i < 25u; i++) st[i] = 0UL;
-    st[16] = 0x8000000000000000UL;
-    keccak_f1600_reg(st, rc);
-    return u64x2(st[0], st[1]);
-}
+    u32x2 c0 = pk0 ^ ad3 ^ u32x2(0x7u, 0x3u);
+    u32x2 c1 = pk1 ^ l0 ^ u32x2(0u, 0x80000000u);
+    u32x2 c2 = ad0 ^ l1;
+    u32x2 c3 = ad1 ^ r_in0;
+    u32x2 c4 = ad2 ^ r_in1;
 
-__device__ __forceinline__ u64x2 shake_h_reg(
-    const ShakeGpuParams& p,
-    ulong ad0, ulong ad1, ulong ad2, ulong ad3,
-    u64x2 left, u64x2 right,
-    const ulong* rc
-) {
-    ulong st[25];
-    st[0] = p.pk_seed[0]; st[1] = p.pk_seed[1];
-    st[2] = ad0; st[3] = ad1; st[4] = ad2; st[5] = ad3;
-    st[6] = left.x; st[7] = left.y;
-    st[8] = right.x; st[9] = right.y;
-    st[10] = 0x1FUL;
-    for (uint i = 11u; i < 25u; i++) st[i] = 0UL;
-    st[16] = 0x8000000000000000UL;
-    keccak_f1600_reg(st, rc);
-    return u64x2(st[0], st[1]);
+    u32x2 d0 = c4 ^ ROL_BI_1(c1);
+    u32x2 d1 = c0 ^ ROL_BI_1(c2);
+    u32x2 d2 = c1 ^ ROL_BI_1(c3);
+    u32x2 d3 = c2 ^ ROL_BI_1(c4);
+    u32x2 d4 = c3 ^ ROL_BI_1(c0);
+
+    u32x2 a0  = pk0 ^ d0;
+    u32x2 a1  = ROL_BI_EVEN(l0 ^ d1, 22u);
+    u32x2 a2  = ROL_BI_ODD(d2, 21u);
+    u32x2 a3  = ROL_BI_ODD(d3, 10u);
+    u32x2 a4  = ROL_BI_EVEN(d4, 7u);
+    u32x2 a5  = ROL_BI_EVEN(ad1 ^ d3, 14u);
+    u32x2 a6  = ROL_BI_EVEN(r_in1 ^ d4, 10u);
+    u32x2 a7  = ROL_BI_ODD((u32x2(0x7u, 0x3u) ^ d0), 1u);
+    u32x2 a8  = ROL_BI_ODD((u32x2(0u, 0x80000000u) ^ d1), 22u);
+    u32x2 a9  = ROL_BI_ODD(d2, 30u);
+    u32x2 a10 = ROL_BI_1(pk1 ^ d1);
+    u32x2 a11 = ROL_BI_EVEN(l1 ^ d2, 3u);
+    u32x2 a12 = ROL_BI_ODD(d3, 12u);
+    u32x2 a13 = ROL_BI_EVEN(d4, 4u);
+    u32x2 a14 = ROL_BI_EVEN(d0, 9u);
+    u32x2 a15 = ROL_BI_ODD(ad2 ^ d4, 13u);
+    u32x2 a16 = ROL_BI_EVEN(ad3 ^ d0, 18u);
+    u32x2 a17 = ROL_BI_EVEN(d1, 5u);
+    u32x2 a18 = ROL_BI_ODD(d2, 7u);
+    u32x2 a19 = ROL_BI_EVEN(d3, 28u);
+    u32x2 a20 = ROL_BI_EVEN(ad0 ^ d2, 31u);
+    u32x2 a21 = ROL_BI_ODD(r_in0 ^ d3, 27u);
+    u32x2 a22 = ROL_BI_ODD(d4, 19u);
+    u32x2 a23 = ROL_BI_ODD(d0, 20u);
+    u32x2 a24 = ROL_BI_EVEN(d1, 1u);
+
+    BI_CHI_ROW(a0, a1, a2, a3, a4);
+    BI_CHI_ROW(a5, a6, a7, a8, a9);
+    BI_CHI_ROW(a10, a11, a12, a13, a14);
+    BI_CHI_ROW(a15, a16, a17, a18, a19);
+    BI_CHI_ROW(a20, a21, a22, a23, a24);
+    a0 ^= rc_bi[0];
+
+    for (uint r = 1u; r < 23u; r++) {
+        c0 = (a0 ^ a5 ^ a10) ^ (a15 ^ a20);
+        c1 = (a1 ^ a6 ^ a11) ^ (a16 ^ a21);
+        c2 = (a2 ^ a7 ^ a12) ^ (a17 ^ a22);
+        c3 = (a3 ^ a8 ^ a13) ^ (a18 ^ a23);
+        c4 = (a4 ^ a9 ^ a14) ^ (a19 ^ a24);
+
+        u32x2 r0 = ROL_BI_1(c1);
+        u32x2 r1 = ROL_BI_1(c2);
+        u32x2 r2 = ROL_BI_1(c3);
+        u32x2 r3 = ROL_BI_1(c4);
+        u32x2 r4 = ROL_BI_1(c0);
+
+        a0 = a0 ^ c4 ^ r0;
+        u32x2 t = a1;
+        a1  = ROL_BI_EVEN(a6  ^ c0 ^ r1, 22u);
+        a6  = ROL_BI_EVEN(a9  ^ c3 ^ r4, 10u);
+        a9  = ROL_BI_ODD(a22 ^ c1 ^ r2, 30u);
+        a22 = ROL_BI_ODD(a14 ^ c3 ^ r4, 19u);
+        a14 = ROL_BI_EVEN(a20 ^ c4 ^ r0, 9u);
+        a20 = ROL_BI_EVEN(a2  ^ c1 ^ r2, 31u);
+        a2  = ROL_BI_ODD(a12 ^ c1 ^ r2, 21u);
+        a12 = ROL_BI_ODD(a13 ^ c2 ^ r3, 12u);
+        a13 = ROL_BI_EVEN(a19 ^ c3 ^ r4, 4u);
+        a19 = ROL_BI_EVEN(a23 ^ c2 ^ r3, 28u);
+        a23 = ROL_BI_ODD(a15 ^ c4 ^ r0, 20u);
+        a15 = ROL_BI_ODD(a4  ^ c3 ^ r4, 13u);
+        a4  = ROL_BI_EVEN(a24 ^ c3 ^ r4, 7u);
+        a24 = ROL_BI_EVEN(a21 ^ c0 ^ r1, 1u);
+        a21 = ROL_BI_ODD(a8  ^ c2 ^ r3, 27u);
+        a8  = ROL_BI_ODD(a16 ^ c0 ^ r1, 22u);
+        a16 = ROL_BI_EVEN(a5  ^ c4 ^ r0, 18u);
+        a5  = ROL_BI_EVEN(a3  ^ c2 ^ r3, 14u);
+        a3  = ROL_BI_ODD(a18 ^ c2 ^ r3, 10u);
+        a18 = ROL_BI_ODD(a17 ^ c1 ^ r2, 7u);
+        a17 = ROL_BI_EVEN(a11 ^ c0 ^ r1, 5u);
+        a11 = ROL_BI_EVEN(a7  ^ c1 ^ r2, 3u);
+        a7  = ROL_BI_ODD(a10 ^ c4 ^ r0, 1u);
+        a10 = ROL_BI_1(t ^ c0 ^ r1);
+
+        BI_CHI_ROW(a0, a1, a2, a3, a4);
+        BI_CHI_ROW(a5, a6, a7, a8, a9);
+        BI_CHI_ROW(a10, a11, a12, a13, a14);
+        BI_CHI_ROW(a15, a16, a17, a18, a19);
+        BI_CHI_ROW(a20, a21, a22, a23, a24);
+        a0 ^= rc_bi[r];
+    }
+
+    c0 = a0 ^ a5 ^ a10 ^ a15 ^ a20;
+    c1 = a1 ^ a6 ^ a11 ^ a16 ^ a21;
+    c2 = a2 ^ a7 ^ a12 ^ a17 ^ a22;
+    c3 = a3 ^ a8 ^ a13 ^ a18 ^ a23;
+    c4 = a4 ^ a9 ^ a14 ^ a19 ^ a24;
+
+    d0 = c4 ^ ROL_BI_1(c1);
+    d1 = c0 ^ ROL_BI_1(c2);
+    d2 = c1 ^ ROL_BI_1(c3);
+    d3 = c2 ^ ROL_BI_1(c4);
+
+    u32x2 b0 = a0 ^ d0;
+    u32x2 b1 = ROL_BI_EVEN(a6  ^ d1, 22u);
+    u32x2 b2 = ROL_BI_ODD(a12 ^ d2, 21u);
+    u32x2 b3 = ROL_BI_ODD(a18 ^ d3, 10u);
+
+    out0 = (b0 ^ ((~b1) & b2)) ^ rc_bi[23];
+    out1 = b1 ^ ((~b2) & b3);
 }
 
 // Pass 1: 1D SoA coalesced WOTS+ chains (bit-interleaved 32-bit Keccak-f[1600]!)
@@ -414,10 +487,14 @@ extern "C" __global__ void shake_wots_chains_1d_soa(
         shake_f_bi(pk0, pk1, ad0, ad1, ad2_hash, ad3, v0, v1, rc_bi, v0, v1);
     }
 
-    wots_ends[gid] = u64x2(from_bi(v0), from_bi(v1));
+    // Store bit-interleaved directly (GPU-private buf_wots_ends) -> zero from_bi/to_bi between Pass 1 & Pass 2!
+    wots_ends[gid] = u64x2(
+        ulong(v0.x) | (ulong(v0.y) << 32),
+        ulong(v1.x) | (ulong(v1.y) << 32)
+    );
 }
 
-// Pass 2: 1D SoA coalesced T_35 (5 Keccak-f[1600] permutations per leaf!)
+// Pass 2: 1D SoA coalesced T_35 using 32-bit bit-interleaved `keccak_f1600_bi`!
 extern "C" __global__ void shake_wots_tl_1d_soa(
     const ShakeGpuParams* params_arr,
     const ulong* rc,
@@ -425,6 +502,7 @@ extern "C" __global__ void shake_wots_tl_1d_soa(
     u64x2* xmss_leaves_out
 ) {
     uint gid = blockIdx.x * blockDim.x + threadIdx.x;
+    (void)rc;
 
     uint per_sig_leaves = params_arr[0].gpu_total_leaves;
     uint total_leaves = params_arr[0].batch_size * per_sig_leaves;
@@ -436,82 +514,87 @@ extern "C" __global__ void shake_wots_tl_1d_soa(
     uint layer = leaf_idx / p.xmss_leaves;
     uint leaf = leaf_idx - layer * p.xmss_leaves;
     ulong tree = p.layer_trees[layer];
+    const u32x2* rc_bi = params_arr[0].rc_bi;
 
     uint base_off = bi * (per_sig_leaves * 35u) + leaf_idx;
 
-    // Statically-indexed 5-block T_35 (zero dynamic `pos` indexing -> zero 208-byte scratch spills!)
-    ulong st[25];
+    u32x2 st[25];
     #pragma unroll
-    for (uint i = 0u; i < 25u; i++) st[i] = 0UL;
+    for (uint i = 0u; i < 25u; i++) st[i] = u32x2(0u, 0u);
 
-    st[0] = params_arr[0].pk_seed[0];
-    st[1] = params_arr[0].pk_seed[1];
-    st[2] = ulong(layer) << 24;
-    st[3] = bswap64(tree);
-    st[4] = make_adrs2(1u, leaf);
-    st[5] = 0UL;
+    st[0] = params_arr[0].pk_seed_bi[0];
+    st[1] = params_arr[0].pk_seed_bi[1];
+    st[2] = to_bi(ulong(layer) << 24);
+    st[3] = to_bi(bswap64(tree));
+    st[4] = to_bi(make_adrs2(1u, leaf));
+    st[5] = u32x2(0u, 0u);
 
-    #define LD_END(idx) wots_ends[base_off + (idx) * per_sig_leaves]
+    #define LD_END_BI(idx, out0, out1) do { \
+        u64x2 _raw = wots_ends[base_off + (idx) * per_sig_leaves]; \
+        (out0) = u32x2(uint(_raw.x), uint(_raw.x >> 32)); \
+        (out1) = u32x2(uint(_raw.y), uint(_raw.y >> 32)); \
+    } while (0)
+
+    u32x2 e0, e1, n5_0, n5_1, n22_0, n22_1;
     // Block 0: header(6) + nodes 0..4 (10) + node 5.x (1) = 17 lanes
-    u64x2 n;
-    n = LD_END(0u);  st[6]  ^= n.x; st[7]  ^= n.y;
-    n = LD_END(1u);  st[8]  ^= n.x; st[9]  ^= n.y;
-    n = LD_END(2u);  st[10] ^= n.x; st[11] ^= n.y;
-    n = LD_END(3u);  st[12] ^= n.x; st[13] ^= n.y;
-    n = LD_END(4u);  st[14] ^= n.x; st[15] ^= n.y;
-    u64x2 n5 = LD_END(5u); st[16] ^= n5.x;
-    keccak_f1600_reg(st, rc);
+    LD_END_BI(0u, e0, e1);  st[6]  ^= e0; st[7]  ^= e1;
+    LD_END_BI(1u, e0, e1);  st[8]  ^= e0; st[9]  ^= e1;
+    LD_END_BI(2u, e0, e1);  st[10] ^= e0; st[11] ^= e1;
+    LD_END_BI(3u, e0, e1);  st[12] ^= e0; st[13] ^= e1;
+    LD_END_BI(4u, e0, e1);  st[14] ^= e0; st[15] ^= e1;
+    LD_END_BI(5u, n5_0, n5_1); st[16] ^= n5_0;
+    keccak_f1600_bi(st, rc_bi);
 
     // Block 1: node 5.y (1) + nodes 6..13 (16) = 17 lanes
-    st[0] ^= n5.y;
-    n = LD_END(6u);  st[1]  ^= n.x; st[2]  ^= n.y;
-    n = LD_END(7u);  st[3]  ^= n.x; st[4]  ^= n.y;
-    n = LD_END(8u);  st[5]  ^= n.x; st[6]  ^= n.y;
-    n = LD_END(9u);  st[7]  ^= n.x; st[8]  ^= n.y;
-    n = LD_END(10u); st[9]  ^= n.x; st[10] ^= n.y;
-    n = LD_END(11u); st[11] ^= n.x; st[12] ^= n.y;
-    n = LD_END(12u); st[13] ^= n.x; st[14] ^= n.y;
-    n = LD_END(13u); st[15] ^= n.x; st[16] ^= n.y;
-    keccak_f1600_reg(st, rc);
+    st[0] ^= n5_1;
+    LD_END_BI(6u, e0, e1);  st[1]  ^= e0; st[2]  ^= e1;
+    LD_END_BI(7u, e0, e1);  st[3]  ^= e0; st[4]  ^= e1;
+    LD_END_BI(8u, e0, e1);  st[5]  ^= e0; st[6]  ^= e1;
+    LD_END_BI(9u, e0, e1);  st[7]  ^= e0; st[8]  ^= e1;
+    LD_END_BI(10u, e0, e1); st[9]  ^= e0; st[10] ^= e1;
+    LD_END_BI(11u, e0, e1); st[11] ^= e0; st[12] ^= e1;
+    LD_END_BI(12u, e0, e1); st[13] ^= e0; st[14] ^= e1;
+    LD_END_BI(13u, e0, e1); st[15] ^= e0; st[16] ^= e1;
+    keccak_f1600_bi(st, rc_bi);
 
     // Block 2: nodes 14..21 (16) + node 22.x (1) = 17 lanes
-    n = LD_END(14u); st[0]  ^= n.x; st[1]  ^= n.y;
-    n = LD_END(15u); st[2]  ^= n.x; st[3]  ^= n.y;
-    n = LD_END(16u); st[4]  ^= n.x; st[5]  ^= n.y;
-    n = LD_END(17u); st[6]  ^= n.x; st[7]  ^= n.y;
-    n = LD_END(18u); st[8]  ^= n.x; st[9]  ^= n.y;
-    n = LD_END(19u); st[10] ^= n.x; st[11] ^= n.y;
-    n = LD_END(20u); st[12] ^= n.x; st[13] ^= n.y;
-    n = LD_END(21u); st[14] ^= n.x; st[15] ^= n.y;
-    u64x2 n22 = LD_END(22u); st[16] ^= n22.x;
-    keccak_f1600_reg(st, rc);
+    LD_END_BI(14u, e0, e1); st[0]  ^= e0; st[1]  ^= e1;
+    LD_END_BI(15u, e0, e1); st[2]  ^= e0; st[3]  ^= e1;
+    LD_END_BI(16u, e0, e1); st[4]  ^= e0; st[5]  ^= e1;
+    LD_END_BI(17u, e0, e1); st[6]  ^= e0; st[7]  ^= e1;
+    LD_END_BI(18u, e0, e1); st[8]  ^= e0; st[9]  ^= e1;
+    LD_END_BI(19u, e0, e1); st[10] ^= e0; st[11] ^= e1;
+    LD_END_BI(20u, e0, e1); st[12] ^= e0; st[13] ^= e1;
+    LD_END_BI(21u, e0, e1); st[14] ^= e0; st[15] ^= e1;
+    LD_END_BI(22u, n22_0, n22_1); st[16] ^= n22_0;
+    keccak_f1600_bi(st, rc_bi);
 
     // Block 3: node 22.y (1) + nodes 23..30 (16) = 17 lanes
-    st[0] ^= n22.y;
-    n = LD_END(23u); st[1]  ^= n.x; st[2]  ^= n.y;
-    n = LD_END(24u); st[3]  ^= n.x; st[4]  ^= n.y;
-    n = LD_END(25u); st[5]  ^= n.x; st[6]  ^= n.y;
-    n = LD_END(26u); st[7]  ^= n.x; st[8]  ^= n.y;
-    n = LD_END(27u); st[9]  ^= n.x; st[10] ^= n.y;
-    n = LD_END(28u); st[11] ^= n.x; st[12] ^= n.y;
-    n = LD_END(29u); st[13] ^= n.x; st[14] ^= n.y;
-    n = LD_END(30u); st[15] ^= n.x; st[16] ^= n.y;
-    keccak_f1600_reg(st, rc);
+    st[0] ^= n22_1;
+    LD_END_BI(23u, e0, e1); st[1]  ^= e0; st[2]  ^= e1;
+    LD_END_BI(24u, e0, e1); st[3]  ^= e0; st[4]  ^= e1;
+    LD_END_BI(25u, e0, e1); st[5]  ^= e0; st[6]  ^= e1;
+    LD_END_BI(26u, e0, e1); st[7]  ^= e0; st[8]  ^= e1;
+    LD_END_BI(27u, e0, e1); st[9]  ^= e0; st[10] ^= e1;
+    LD_END_BI(28u, e0, e1); st[11] ^= e0; st[12] ^= e1;
+    LD_END_BI(29u, e0, e1); st[13] ^= e0; st[14] ^= e1;
+    LD_END_BI(30u, e0, e1); st[15] ^= e0; st[16] ^= e1;
+    keccak_f1600_bi(st, rc_bi);
 
     // Block 4: nodes 31..34 (8) + SHAKE256 pad at lane 8 and 16
-    n = LD_END(31u); st[0] ^= n.x; st[1] ^= n.y;
-    n = LD_END(32u); st[2] ^= n.x; st[3] ^= n.y;
-    n = LD_END(33u); st[4] ^= n.x; st[5] ^= n.y;
-    n = LD_END(34u); st[6] ^= n.x; st[7] ^= n.y;
-    #undef LD_END
-    st[8]  ^= 0x1FUL;
-    st[16] ^= 0x8000000000000000UL;
-    keccak_f1600_reg(st, rc);
+    LD_END_BI(31u, e0, e1); st[0] ^= e0; st[1] ^= e1;
+    LD_END_BI(32u, e0, e1); st[2] ^= e0; st[3] ^= e1;
+    LD_END_BI(33u, e0, e1); st[4] ^= e0; st[5] ^= e1;
+    LD_END_BI(34u, e0, e1); st[6] ^= e0; st[7] ^= e1;
+    #undef LD_END_BI
+    st[8]  ^= u32x2(0x7u, 0x3u);
+    st[16] ^= u32x2(0u, 0x80000000u);
+    keccak_f1600_bi(st, rc_bi);
 
-    xmss_leaves_out[gid] = u64x2(st[0], st[1]);
+    xmss_leaves_out[gid] = u64x2(from_bi(st[0]), from_bi(st[1]));
 }
 
-// Pass 3: In-encoder XMSS Merkle reduction in 8 KB __shared__ memory.
+// Pass 3: In-encoder XMSS Merkle reduction in 8 KB __shared__ memory using 32-bit `shake_h_bi`!
 extern "C" __global__ void shake_xmss_merkle_tg(
     const ShakeGpuParams* params_arr,
     const ulong* rc,
@@ -522,6 +605,7 @@ extern "C" __global__ void shake_xmss_merkle_tg(
     uint tgid = blockIdx.x;
     uint tid = threadIdx.x;
     uint tg_size = blockDim.x;
+    (void)rc;
 
     uint active_layers = params_arr[0].active_layers;
     uint split_half = params_arr[0].split_half_merkle;
@@ -535,31 +619,46 @@ extern "C" __global__ void shake_xmss_merkle_tg(
     uint per_sig_leaves = params_arr[0].gpu_total_leaves;
     uint leaf_base = bi * per_sig_leaves + layer * p.xmss_leaves;
 
-    __shared__ u64x2 nodes[512];
+    __shared__ u32x2 nodes0[512];
+    __shared__ u32x2 nodes1[512];
     for (uint i = tid; i < n_leaves; i += tg_size) {
-        nodes[i] = xmss_leaves_in[leaf_base + i];
+        u64x2 v = xmss_leaves_in[leaf_base + i];
+        nodes0[i] = to_bi(v.x);
+        nodes1[i] = to_bi(v.y);
     }
     __syncthreads();
 
-    ulong ad0 = ulong(layer) << 24;
-    ulong ad1 = bswap64(p.layer_trees[layer]);
-    ulong ad2 = make_adrs2(2u, 0u);
+    u32x2 pk0 = params_arr[0].pk_seed_bi[0];
+    u32x2 pk1 = params_arr[0].pk_seed_bi[1];
+    const u32x2* rc_bi = params_arr[0].rc_bi;
+    u32x2 ad0 = to_bi(ulong(layer) << 24);
+    u32x2 ad1 = to_bi(bswap64(p.layer_trees[layer]));
+    u32x2 ad2 = to_bi(make_adrs2(2u, 0u));
     uint target = is_half_block ? (p.layer_leaves[layer] & (n_leaves - 1u)) : p.layer_leaves[layer];
     uint width = n_leaves;
     uint auth_base = (bi * active_layers + layer) * hp;
 
     for (uint h = 1u; width > 1u; h++) {
         if (tid == 0u) {
-            xmss_auths_out[auth_base + (h - 1u)] = nodes[target ^ 1u];
+            uint sib = target ^ 1u;
+            xmss_auths_out[auth_base + (h - 1u)] = u64x2(from_bi(nodes0[sib]), from_bi(nodes1[sib]));
         }
         uint next_w = width >> 1u;
-        u64x2 parent = u64x2(0UL);
+        u32x2 p0 = u32x2(0u, 0u);
+        u32x2 p1 = u32x2(0u, 0u);
         if (tid < next_w) {
-            parent = shake_h_reg(p, ad0, ad1, ad2, make_adrs3(h, tid), nodes[2u * tid], nodes[2u * tid + 1u], rc);
+            u32x2 ad3 = to_bi(make_adrs3(h, tid));
+            shake_h_bi(
+                pk0, pk1, ad0, ad1, ad2, ad3,
+                nodes0[2u * tid], nodes1[2u * tid],
+                nodes0[2u * tid + 1u], nodes1[2u * tid + 1u],
+                rc_bi, p0, p1
+            );
         }
         __syncthreads();
         if (tid < next_w) {
-            nodes[tid] = parent;
+            nodes0[tid] = p0;
+            nodes1[tid] = p1;
         }
         __syncthreads();
         width = next_w;
@@ -567,6 +666,6 @@ extern "C" __global__ void shake_xmss_merkle_tg(
     }
 
     if (tid == 0u) {
-        xmss_roots_out[bi * active_layers + layer] = nodes[0];
+        xmss_roots_out[bi * active_layers + layer] = u64x2(from_bi(nodes0[0]), from_bi(nodes1[0]));
     }
 }

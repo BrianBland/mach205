@@ -1,3 +1,5 @@
 import Mach205.BitPacking
 import Mach205.Protocol
 import Mach205.Optimizations
+import Mach205.LeanSphincsBitPacking
+import Mach205.LeanSphincsOptimizations

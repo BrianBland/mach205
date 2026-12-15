@@ -6,6 +6,7 @@ pub mod pool;
 pub mod sha2;
 pub mod slh;
 pub mod slh_shake;
+pub mod lean_sphincs;
 
 /// Backwards-compatible alias for [`sha2`].
 pub use sha2 as sha2_fast;

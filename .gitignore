@@ -8,3 +8,4 @@ proofs/cbmc/slh_sha2_projected.h
 proofs/cbmc/slh_sha2_wiring.h
 proofs/cbmc/slh_shake_projected.h
 proofs/cbmc/slh_verify_projected.h
+proofs/cbmc/lean_sphincs_projected.h

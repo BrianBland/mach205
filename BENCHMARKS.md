@@ -132,12 +132,26 @@ Measured on AMD Strix Halo Zen 5 (`--no-default-features`, default `x86-64` targ
 
 ---
 
-## 4. Reproducing Benchmarks
+## 4. Ethereum `leanSPHINCS:160-v1` (`mach205::lean_sphincs`)
+
+Bit-exact against [`ethereum/lean-sphincs`](https://github.com/ethereum/lean-sphincs) (`formal/Tests/Spec.lean`, `N=20, K=17, A=10, V=40, W=16, T=375, layers=[5,5,20]`). Competitor baselines (`go-ethereum` PR #36137 and `symbolicsoft/leansphincs-rs 0.1.0`) implement the earlier ~10%-lighter 143-bit (`n=18, K=16, V=36`) parameter set.
+
+| Implementation | Params | M4 Max Keygen (`b=10`) | M4 Max Sign (`b=10`) | M4 Max Verify (1T) | Zen 5 Keygen (`b=10`, `powersave`) | Zen 5 Sign (`b=10`, `powersave`) | Zen 5 Verify (1T) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `ethereum/go-ethereum` (`crypto/leansphincs`, Go) | 143-bit | 144.25 ms (1T) | 19.54 ms (1T) | 214.6 µs | — | — | — |
+| `symbolicsoft/leansphincs-rs 0.1.0` (crates.io) | 143-bit | 42.40 ms (1T) / 4.80 ms (MT) | 5.90 ms (1T) | 126.9 µs | 92.31 ms (1T) / 7.94 ms (MT) | 12.58 ms (1T) | 181.6 µs |
+| **`mach205::lean_sphincs` CPU** | **160-v1** | **38.85 ms (1T) / 5.11 ms (AMP)** | **0.997 ms** (`0.869` min, 10T) | **62.7 µs** (`141.4k/s` batch) | **12.66 ms (1T) / 0.965 ms (28T)** | **2.28 ms (1T) / 0.248 ms (28T) / 0.219 ms (`+d3`, `0.191` min)** | **41.1 µs** (`512.2k/s` batch) |
+| **`mach205::lean_sphincs` Metal GPU** | **160-v1** | **2.16 ms** (`0.802 s` `b=20`) | **0.457 ms** (stateless) / **0.283 ms** (`+d3` min, `117 µs` GPU HW) | **`362.2k/s` GPU / `427.6k/s` hybrid** | — | — | — |
+
+---
+
+## 5. Reproducing Benchmarks
 
 ```bash
 # Default CPU (SIMD-accelerated)
 cargo run --release --example bench
 cargo run --release --example bench_batch
+cargo run --release --example bench_lean_sphincs
 
 # Portable 100% safe Rust (zero unsafe in crypto layer)
 cargo run --release --no-default-features --example bench
@@ -146,6 +160,7 @@ cargo run --release --no-default-features --example bench_batch
 # Apple Silicon Metal GPU
 cargo run --release --features metal-gpu --example bench
 cargo run --release --features metal-gpu --example bench_batch
+cargo run --release --features metal-gpu --example bench_lean_sphincs
 
 # Linux AMD ROCm/HIP GPU
 cargo run --release --features rocm-gpu --example bench
